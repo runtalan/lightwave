@@ -228,6 +228,9 @@ type Settings struct {
 	// BarScene names the Govee scene playing on a front-light lamp's colour
 	// LEDs (the monitor bar's back light). Empty: they follow the room.
 	BarScene string `json:"barScene,omitempty"`
+	// Palette names the room's palette, so a relaunch comes back to it. Empty
+	// or unknown: the first palette.
+	Palette string `json:"palette,omitempty"`
 	// FadeSeconds is how long Color Fade takes to walk the palette once.
 	// Lower is more obvious motion. The default 60s is a slow drift; the
 	// narrow calm palettes (Sage, Blush, Morning Haze) can look almost
@@ -269,6 +272,7 @@ type settingsFile struct {
 	FrontWarmth     *int    `json:"frontWarmth"`
 	FrontLevel      *int    `json:"frontLevel"`
 	BarScene        *string `json:"barScene"`
+	Palette         *string `json:"palette"`
 	FadeSeconds     *int    `json:"fadeSeconds"`
 	FadeDrift       *int    `json:"fadeDrift"`
 	LaunchAtLogin   *bool   `json:"launchAtLogin"`
@@ -476,6 +480,9 @@ func LoadSettings() Settings {
 	if raw.BarScene != nil {
 		s.BarScene = *raw.BarScene
 	}
+	if raw.Palette != nil {
+		s.Palette = *raw.Palette
+	}
 	if raw.FadeSeconds != nil {
 		s.FadeSeconds = *raw.FadeSeconds
 	}
@@ -545,6 +552,11 @@ var writeMu sync.Mutex
 func writeFileAtomic(path string, b []byte) error {
 	writeMu.Lock()
 	defer writeMu.Unlock()
+	// Write through a link (settings kept in a synced folder, say) rather
+	// than replacing it with a file.
+	if real, err := filepath.EvalSymlinks(path); err == nil {
+		path = real
+	}
 	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp-*")
 	if err != nil {
 		return err

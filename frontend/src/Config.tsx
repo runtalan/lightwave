@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   LiveCC,
   SaveCCCalibration,
@@ -18,6 +18,7 @@ import {
   SetLaunchAtLogin,
   SetMIDIListening,
   SetWebEnabled,
+  SetWebAddr,
   SetWebConfig,
 } from '../wailsjs/go/main/App'
 import { NUMPAD_ORDER, type ConfigTab, type HUDState, type SettingsView } from './types'
@@ -56,6 +57,9 @@ function bluetoothDeniedEmpty(platform: string): string {
   return 'Bluetooth needed to find H6001. Enable Lightwave in System Settings → Privacy & Security → Bluetooth, then tap Rescan.'
 }
 
+// The fields typed into in place on the Lights tab.
+const INLINE_FIELDS = '.rename-field, .trim-field, .device-rename-field'
+
 export function Config({ state, onState }: Props) {
   const [tab, setTab] = useState<ConfigTab>('lights')
   const [err, setErr] = useState('')
@@ -75,8 +79,6 @@ export function Config({ state, onState }: Props) {
     state.settings.midiChanCC,
     state.settings.midiChanPalette,
     state.settings.midiChanRecall,
-    state.settings.midiCCMin,
-    state.settings.midiCCMax,
     state.settings.idleHideSeconds,
     state.settings.fadeSeconds,
     state.settings.fadeDrift,
@@ -87,11 +89,34 @@ export function Config({ state, onState }: Props) {
     // push, and savedMidiKey already captures every field this form edits.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [savedMidiKey])
+  // Calibration is saved by its own buttons. It lands in the draft by itself,
+  // so saving it does not throw away the rest of what is being edited, and a
+  // later Save does not write the old range back.
+  useEffect(() => {
+    setMidiDraft((d) => ({
+      ...d,
+      midiCCMin: state.settings.midiCCMin,
+      midiCCMax: state.settings.midiCCMax,
+    }))
+  }, [state.settings.midiCCMin, state.settings.midiCCMax])
   const [confirmExit, setConfirmExit] = useState(false)
   const [saving, setSaving] = useState(false)
   // The Account tab's key field lives here so the shared action bar can save
   // it: the bar is outside the pane that owns the input.
   const [apiKey, setApiKey] = useState('')
+  // The Remote tab's fields, for the same reason.
+  const [webAddr, setWebAddr] = useState(state.settings.webAddr ?? '')
+  const [webToken, setWebToken] = useState('')
+  useEffect(() => setWebAddr(state.settings.webAddr ?? ''), [state.settings.webAddr])
+  const webDirty = webAddr.trim() !== (state.settings.webAddr ?? '') || webToken.trim() !== ''
+
+  // applyWeb sends the Remote tab's fields. A blank token keeps the one set.
+  async function applyWeb() {
+    const token = webToken.trim()
+    const view = token ? await SetWebConfig(webAddr, token) : await SetWebAddr(webAddr)
+    setWebToken('')
+    setWebAddr(view.webAddr)
+  }
 
   // Unsaved work is either a settings draft the user edited but did not save,
   // or pad edits that live only in memory until CommitMappings runs.
@@ -109,7 +134,7 @@ export function Config({ state, onState }: Props) {
     midiDraft.fadeDrift !== state.settings.fadeDrift
   // A typed-but-unsaved API key counts as unsaved work too, so Cancel asks
   // instead of dropping it silently.
-  const dirty = draftDirty || Boolean(state.mapDirty) || apiKey.trim() !== ''
+  const dirty = draftDirty || Boolean(state.mapDirty) || apiKey.trim() !== '' || webDirty
 
   async function discard() {
     setErr('')
@@ -143,6 +168,7 @@ export function Config({ state, onState }: Props) {
         await SetConfigAPIKey(apiKey.trim())
         setApiKey('')
       }
+      if (webDirty) await applyWeb()
       await persist(true)
     } catch (e) {
       setErr(String(e))
@@ -183,6 +209,10 @@ export function Config({ state, onState }: Props) {
         return
       }
       if (e.key === 'Escape') {
+        // A name or trim being typed takes its own Escape, to back out of
+        // just that.
+        const field = e.target instanceof Element ? e.target.closest(INLINE_FIELDS) : null
+        if (field) return
         e.preventDefault()
         e.stopImmediatePropagation()
         // While the prompt is up, Escape dismisses it rather than exiting:
@@ -201,7 +231,7 @@ export function Config({ state, onState }: Props) {
     // state; re-bind when any of them move so Cmd-S never flushes a stale
     // draft or a stale key, and Escape always sees the current dirtiness. Capture phase +
     // stopImmediatePropagation keep App's HUD-side Cmd-S from also firing.
-  }, [midiDraft, tab, confirmExit, dirty, apiKey])
+  }, [midiDraft, tab, confirmExit, dirty, apiKey, webAddr, webToken])
 
   return (
     <div className="panel config">
@@ -247,7 +277,18 @@ export function Config({ state, onState }: Props) {
               setNote={setNote}
             />
           )}
-          {tab === 'remote' && <RemotePane state={state} setErr={setErr} setNote={setNote} />}
+          {tab === 'remote' && (
+            <RemotePane
+              state={state}
+              setErr={setErr}
+              setNote={setNote}
+              addr={webAddr}
+              setAddr={setWebAddr}
+              token={webToken}
+              setToken={setWebToken}
+              apply={applyWeb}
+            />
+          )}
           {tab === 'account' && (
             <AccountPane
               state={state}
@@ -328,8 +369,47 @@ function LightsPane({
   const [renamingDevice, setRenamingDevice] = useState<string | null>(null)
   const [trimming, setTrimming] = useState<number | null>(null)
 
-  async function rename(slot: number, value: string) {
+  // Set by Escape in a field, so the blur that follows does not save what was
+  // being backed out of. Cleared when a field next takes focus.
+  const backedOut = useRef(false)
+  // What every in-place field shares. They sit inside buttons, and a button
+  // reads a space or Enter released anywhere inside it as a click on itself,
+  // which here would unbind the light being renamed.
+  const inlineField = {
+    autoFocus: true,
+    onFocus: () => {
+      backedOut.current = false
+    },
+    onClick: (e: React.MouseEvent) => e.stopPropagation(),
+    onKeyUp: (e: React.KeyboardEvent) => {
+      e.stopPropagation()
+      e.preventDefault()
+    },
+  }
+  // A field losing focus saves it, unless Escape is why.
+  function onLeave(save: () => void) {
+    if (backedOut.current) {
+      backedOut.current = false
+      return
+    }
+    save()
+  }
+  function inlineKeys(e: React.KeyboardEvent<HTMLInputElement>, close: () => void) {
+    e.stopPropagation()
+    if (e.key === 'Enter') {
+      e.preventDefault()
+      e.currentTarget.blur() // saves, once
+    }
+    if (e.key === 'Escape') {
+      backedOut.current = true
+      close()
+    }
+  }
+
+  async function rename(slot: number, value: string, was: string) {
     setRenaming(null)
+    setRenamingDevice(null)
+    if (value.trim() === was.trim()) return
     setErr('')
     try {
       const next = await RenameSlot(slot, value)
@@ -351,8 +431,9 @@ function LightsPane({
     }
   }
 
-  async function trim(slot: number, percent: number) {
+  async function trim(slot: number, percent: number, was: number) {
     setTrimming(null)
+    if (percent === was) return
     setErr('')
     try {
       const next = await SetSlotTrim(slot, percent)
@@ -480,16 +561,11 @@ function LightsPane({
               {renaming === n ? (
                 <input
                   className="rename-field"
-                  autoFocus
+                  {...inlineField}
                   defaultValue={slot?.name ?? ''}
                   maxLength={40}
-                  onClick={(e) => e.stopPropagation()}
-                  onBlur={(e) => void rename(n, e.target.value)}
-                  onKeyDown={(e) => {
-                    e.stopPropagation()
-                    if (e.key === 'Enter') void rename(n, e.currentTarget.value)
-                    if (e.key === 'Escape') setRenaming(null)
-                  }}
+                  onBlur={(e) => onLeave(() => void rename(n, e.target.value, slot?.name ?? ''))}
+                  onKeyDown={(e) => inlineKeys(e, () => setRenaming(null))}
                 />
               ) : (
                 <span className="name">{mapped ? slot?.name : 'empty'}</span>
@@ -502,18 +578,13 @@ function LightsPane({
               {mapped && trimming === n ? (
                 <input
                   className="trim-field"
-                  autoFocus
+                  {...inlineField}
                   type="number"
                   min={1}
                   max={100}
                   defaultValue={slot?.trim || 100}
-                  onClick={(e) => e.stopPropagation()}
-                  onBlur={(e) => void trim(n, Number(e.target.value))}
-                  onKeyDown={(e) => {
-                    e.stopPropagation()
-                    if (e.key === 'Enter') void trim(n, Number(e.currentTarget.value))
-                    if (e.key === 'Escape') setTrimming(null)
-                  }}
+                  onBlur={(e) => onLeave(() => void trim(n, Number(e.target.value), slot?.trim || 100))}
+                  onKeyDown={(e) => inlineKeys(e, () => setTrimming(null))}
                 />
               ) : (
                 mapped &&
@@ -541,7 +612,7 @@ function LightsPane({
                   title="Clear trim"
                   onClick={(e) => {
                     e.stopPropagation()
-                    void trim(n, 0)
+                    void trim(n, 0, slot?.trim || 0)
                   }}
                 >
                   ×
@@ -625,23 +696,12 @@ function LightsPane({
               {renamingDevice === d.id && taken ? (
                 <input
                   className="device-rename-field"
-                  autoFocus
+                  {...inlineField}
                   defaultValue={displayName}
                   maxLength={40}
                   aria-label={`Rename ${displayName}`}
-                  onClick={(e) => e.stopPropagation()}
-                  onBlur={(e) => {
-                    setRenamingDevice(null)
-                    void rename(taken, e.target.value)
-                  }}
-                  onKeyDown={(e) => {
-                    e.stopPropagation()
-                    if (e.key === 'Enter') {
-                      setRenamingDevice(null)
-                      void rename(taken, e.currentTarget.value)
-                    }
-                    if (e.key === 'Escape') setRenamingDevice(null)
-                  }}
+                  onBlur={(e) => onLeave(() => void rename(taken, e.target.value, displayName))}
+                  onKeyDown={(e) => inlineKeys(e, () => setRenamingDevice(null))}
                 />
               ) : (
                 <span className="d-name">{displayName}</span>
@@ -991,7 +1051,7 @@ function HudPane({
           </div>
           <div>
             <dt><kbd>*</kbd></dt>
-            <dd>Start or stop the colour fade</dd>
+            <dd>Warm white or palette colours</dd>
           </div>
           <div>
             <dt><kbd>,</kbd></dt>
@@ -1133,16 +1193,23 @@ function RemotePane({
   state,
   setErr,
   setNote,
+  addr,
+  setAddr,
+  token,
+  setToken,
+  apply,
 }: {
   state: HUDState
   setErr: (s: string) => void
   setNote: (s: string) => void
+  addr: string
+  setAddr: (v: string) => void
+  token: string
+  setToken: (v: string) => void
+  apply: () => Promise<void>
 }) {
   const s = state.settings
-  const [addr, setAddr] = useState(s.webAddr)
-  const [token, setToken] = useState('')
   const [busy, setBusy] = useState(false)
-  useEffect(() => setAddr(s.webAddr), [s.webAddr])
 
   function toggle(on: boolean) {
     setBusy(true)
@@ -1233,8 +1300,8 @@ function RemotePane({
           onClick={() => {
             setBusy(true)
             setErr('')
-            SetWebConfig(addr, token.trim())
-              .then(() => { setToken(''); setNote('Server settings applied.') })
+            apply()
+              .then(() => setNote('Server settings applied.'))
               .catch((e) => setErr(String(e)))
               .finally(() => setBusy(false))
           }}>
@@ -1281,7 +1348,25 @@ function AccountPane({
         />
       </label>
       <footer className="actions">
-        <button type="button" className="ghost" onClick={() => Discover().then(onState)}>
+        <button
+          type="button"
+          className="ghost"
+          onClick={() => {
+            setErr('')
+            const typed = apiKey.trim()
+            if (!typed) {
+              Discover().then(onState, (e) => setErr(String(e)))
+              return
+            }
+            // Saving a key starts a scan with it.
+            SetConfigAPIKey(typed)
+              .then(() => {
+                setApiKey('')
+                setNote('Key saved. Scanning the cloud.')
+              })
+              .catch((e) => setErr(String(e)))
+          }}
+        >
           Rescan cloud
         </button>
         <button type="button" className="ghost" onClick={() => ScanLAN().then(onState)}>

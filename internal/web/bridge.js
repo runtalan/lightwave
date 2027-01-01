@@ -60,13 +60,50 @@
     'CloseConfig', 'CancelSetup', 'IsSetupOpen', 'HandleIPC', 'RemoteCommand',
     'SetIPCServer', 'Discover', 'ScanLAN', 'GetDevices', 'AssignSlot', 'MoveSlot',
     'RenameSlot', 'FillRemaining', 'SaveMappings', 'CommitMappings', 'SaveSettings',
-    'SetConfigAPIKey', 'SetMIDIListening',
+    'SetConfigAPIKey', 'SetMIDIListening', 'PersistNow', 'HideWindow', 'DiscardConfig',
+    'LiveCC', 'SaveCCCalibration', 'SetSlotTrim', 'SetWebEnabled', 'SetWebConfig',
+    'SetWebAddr', 'SetLaunchAtLogin',
   ]
+
+  // A dragged slider makes a call per step, and a browser may carry them on
+  // several connections, so an earlier value can arrive last and win. These
+  // go one at a time, and only the newest of those waiting is sent.
+  var PACED = { SetBrightness: 1, SetWarmness: 1, SetFrontWarmth: 1, SetFrontLevel: 1 }
+  var flying = {}
+  var queued = {}
+  function paced(method, args) {
+    if (flying[method]) {
+      var q = queued[method] || (queued[method] = { waiters: [] })
+      q.args = args
+      return new Promise(function (resolve, reject) {
+        q.waiters.push([resolve, reject])
+      })
+    }
+    flying[method] = true
+    var done = function () {
+      flying[method] = false
+      var q = queued[method]
+      if (!q) return
+      delete queued[method]
+      paced(method, q.args).then(
+        function (r) {
+          q.waiters.forEach(function (w) { w[0](r) })
+        },
+        function (e) {
+          q.waiters.forEach(function (w) { w[1](e) })
+        }
+      )
+    }
+    var p = call(method, args)
+    p.then(done, done)
+    return p
+  }
 
   var App = {}
   REMOTE.forEach(function (m) {
     App[m] = function () {
-      return call(m, Array.prototype.slice.call(arguments))
+      var args = Array.prototype.slice.call(arguments)
+      return PACED[m] ? paced(m, args) : call(m, args)
     }
   })
   LOCAL.forEach(function (m) {

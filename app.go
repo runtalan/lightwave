@@ -193,7 +193,11 @@ type App struct {
 	// mapDirty is set by pad edits that live only in memory (AssignSlot,
 	// MoveSlot) and cleared by CommitMappings. Escape uses it to decide
 	// whether leaving config would discard work.
-	mapDirty   bool
+	mapDirty bool
+	// unbound holds the bindings AssignSlot has taken off pads since the map
+	// was last saved or discarded, by device, so binding one again is not a
+	// fresh start. Guarded by mu.
+	unbound    map[string]config.SlotBinding
 	forceSetup bool
 	pool       map[int]bool
 	// lastPool is the set of pads that were lit the last time the pool went
@@ -309,6 +313,10 @@ type App struct {
 	slotTouched map[int]time.Time
 }
 
+// configOpen mirrors App.setupOpen for the keyboard tap, which runs on the
+// main thread and cannot wait for a.mu.
+var configOpen atomic.Bool
+
 func NewApp(forceSetup, startHidden bool) *App {
 	f := config.LoadSlotFile()
 	needs := config.NeedsSetup(f)
@@ -337,8 +345,12 @@ func NewApp(forceSetup, startHidden bool) *App {
 		barScene:     settings.BarScene,
 		lastColor:    map[string]color.RGBK{},
 	}
+	configOpen.Store(a.setupOpen)
 	if len(a.slots) != 9 {
 		a.slots = config.LoadSlotFile().Slots
+	}
+	if i, ok := color.IndexOf(settings.Palette); ok {
+		a.engine.Index = i
 	}
 	// main.go already sizes the launch window to match the mode; remember it
 	// so the first sizeForMode call doesn't redo the work.
@@ -617,7 +629,7 @@ func (a *App) SetMIDIListening(on bool) error {
 		a.midi.Stop()
 		a.midiCtl.Unlock()
 	}
-	err := config.SaveSettings(a.currentSettings())
+	err := a.writeSettings()
 	a.emitState()
 	return err
 }
@@ -691,12 +703,14 @@ func (a *App) scheduleStateEmit() {
 	}
 	go func() {
 		defer func() {
-			a.emitPending.Store(0)
 			if r := recover(); r != nil {
 				log.Printf("midi: emit recovered: %v", r)
 			}
 		}()
 		time.Sleep(32 * time.Millisecond)
+		// Cleared before the state is read: a change landing while this one is
+		// on its way out asks for the next, or nothing would ever show it.
+		a.emitPending.Store(0)
 		a.emitState()
 	}()
 }
@@ -904,6 +918,15 @@ func (a *App) bleMayReplaceLocked(cur string) bool {
 	return !a.udp.SeenIP(cur)
 }
 
+// givenName is the name discovery has for a lamp, or "" when it has only the
+// label Merge made up from the model or ID.
+func givenName(d govee.Device) string {
+	if d.Name == d.Model || d.Name == d.ID {
+		return ""
+	}
+	return d.Name
+}
+
 func (a *App) refreshDevices() {
 	a.mu.Lock()
 	a.discovering = true
@@ -947,8 +970,10 @@ func (a *App) refreshDevices() {
 			continue
 		}
 		if d, ok := byID[id]; ok {
-			if d.Name != "" {
-				a.slots[i].Name = d.Name
+			// Merge names a lamp the cloud said nothing about after its model
+			// or ID. That is a label for the list, not a name to keep.
+			if name := givenName(d); name != "" {
+				a.slots[i].Name = name
 			}
 			if d.Model != "" {
 				a.slots[i].Model = d.Model
@@ -997,8 +1022,8 @@ func (a *App) statusPollLoop() {
 			ip := strings.TrimSpace(s.IP)
 			switch {
 			case ip == "" || s.DeviceID == "":
-			case dancing && a.pool[i+1]:
-				// The fade probes its own lamps before every write.
+			case dancing && a.pool[i+1] && !s.OwnColor():
+				// The fade probes the lamps it paints before every write.
 			case govee.IsBLE(ip):
 				bles = append(bles, ip)
 			default:
@@ -2135,10 +2160,31 @@ func (a *App) repaintReconnected(addr string) {
 	a.mu.Lock()
 	dancing := a.dancing
 	a.mu.Unlock()
+	match := func(d lampDest) bool { return strings.EqualFold(d.IP, addr) }
 	if dancing {
-		return // the fade repaints every lamp on its next step
+		// The fade repaints the room's lamps on its next step.
+		a.paintOwnOnly(match)
+		return
 	}
-	a.paintSceneOnly(false, func(d lampDest) bool { return strings.EqualFold(d.IP, addr) })
+	a.paintSceneOnly(false, match)
+}
+
+// paintOwnOnly repaints the pooled lamps that show a colour of their own and
+// that only accepts. The fade leaves those lamps alone, so whatever disturbs
+// one while it runs has to hand its colour back itself.
+func (a *App) paintOwnOnly(only func(lampDest) bool) {
+	if _, ok := a.beginPaint(false, false); !ok {
+		return
+	}
+	defer a.paintMu.Unlock()
+	a.mu.Lock()
+	dests := a.poolDestsLocked()
+	a.mu.Unlock()
+	for _, d := range dests {
+		if d.Own != nil && (only == nil || only(d)) {
+			a.paintOwn(d, false)
+		}
+	}
 }
 
 // paintSceneOnly is paintScene narrowed to the lamps only accepts, each still
@@ -2365,7 +2411,9 @@ func (a *App) CycleColor(direction int) HUDState {
 		return a.snapshot()
 	}
 	pal := a.engine.Cycle(direction)
+	a.settings.Palette = pal.Name
 	a.mu.Unlock()
+	a.saveSettingsSoon()
 	a.paintScene(true)
 	a.emitState()
 	a.emit("color:cycle", pal.Name)
@@ -2602,8 +2650,10 @@ func (a *App) paintFrontWarmth() {
 		a.sendFrontWarmth()
 		// The Kelvin write can take the colour LEDs to white along with the
 		// front light, so hand them their colour back. The fade repaints on
-		// its own next tick.
-		if !dancing {
+		// its own next tick, but not a lamp with a colour of its own.
+		if dancing {
+			a.paintOwnOnly(frontOnly)
+		} else {
 			a.paintSceneOnly(false, frontOnly)
 		}
 	}
@@ -2791,7 +2841,9 @@ func (a *App) SetPalette(index int) HUDState {
 	n := len(color.Palettes)
 	a.engine.Index = ((index % n) + n) % n
 	pal := a.engine.Palette()
+	a.settings.Palette = pal.Name
 	a.mu.Unlock()
+	a.saveSettingsSoon()
 	a.paintScene(true)
 	a.emitState()
 	a.emit("color:cycle", pal.Name)
@@ -2886,6 +2938,7 @@ func (a *App) OpenSetup() {
 func (a *App) OpenConfig() {
 	a.mu.Lock()
 	a.setupOpen = true
+	configOpen.Store(true)
 	a.discovering = true
 	a.mu.Unlock()
 	if a.ble != nil {
@@ -2962,6 +3015,17 @@ func (a *App) MoveSlot(from, to int) (HUDState, error) {
 	}
 	if toLit && a.slots[from-1].DeviceID != "" {
 		a.pool[from] = true
+	}
+	// Recall remembers pads too, and the lamps under them have just moved.
+	if fromLast, toLast := a.lastPool[from], a.lastPool[to]; fromLast || toLast {
+		delete(a.lastPool, from)
+		delete(a.lastPool, to)
+		if fromLast {
+			a.lastPool[to] = true
+		}
+		if toLast && a.slots[from-1].DeviceID != "" {
+			a.lastPool[from] = true
+		}
 	}
 	a.mapDirty = true
 	st := a.snapshotLocked()
@@ -3089,6 +3153,15 @@ func (a *App) AssignSlot(slot int, deviceID string) (HUDState, error) {
 			}
 		}
 	}
+	old := a.slots[slot-1]
+	oldID := govee.NormalizeID(old.DeviceID)
+	if id != "" && oldID == id {
+		// Already here: binding it afresh would only strip its name, level
+		// and colour.
+		st := a.snapshotLocked()
+		a.mu.Unlock()
+		return st, nil
+	}
 	bind := config.SlotBinding{Slot: slot, DeviceID: id}
 	if id != "" {
 		for _, d := range a.catalog {
@@ -3099,6 +3172,19 @@ func (a *App) AssignSlot(slot int, deviceID string) (HUDState, error) {
 				break
 			}
 		}
+		// A lamp taken off a pad in this visit to Config comes back with
+		// the name, level and colour it had.
+		if p, ok := a.unbound[id]; ok {
+			bind.Custom, bind.Trim = p.Custom, p.Trim
+			bind.Color, bind.Palette, bind.Kelvin = p.Color, p.Palette, p.Kelvin
+			delete(a.unbound, id)
+		}
+	}
+	if oldID != "" {
+		if a.unbound == nil {
+			a.unbound = map[string]config.SlotBinding{}
+		}
+		a.unbound[oldID] = old
 	}
 	a.slots[slot-1] = bind
 	delete(a.pool, slot)
@@ -3120,19 +3206,58 @@ func (a *App) CancelSetup() error {
 func (a *App) DiscardConfig() error {
 	saved := config.LoadSlotFile()
 	a.mu.Lock()
+	lit, last := a.poolDevicesLocked()
 	if saved.Configured {
 		a.slots = append([]config.SlotBinding(nil), saved.Slots...)
 		a.configured = true
 	}
 	a.mapDirty = false
-	// A pad whose binding just vanished must not stay lit in the pool.
-	for n := range a.pool {
-		if n < 1 || n > len(a.slots) || a.slots[n-1].DeviceID == "" {
-			delete(a.pool, n)
-		}
-	}
+	a.unbound = nil
+	// The lamps that are on are still on, wherever the saved map has them,
+	// and a pad whose binding just vanished must not stay lit.
+	a.repoolLocked(lit, last)
 	a.mu.Unlock()
 	return a.CloseConfig()
+}
+
+// poolDevicesLocked names the lamps on the lit pads, and on the pads Recall
+// would bring back, by device. Caller holds a.mu.
+func (a *App) poolDevicesLocked() (lit, last map[string]bool) {
+	ids := func(pads map[int]bool) map[string]bool {
+		out := map[string]bool{}
+		for n := range pads {
+			if n >= 1 && n <= len(a.slots) {
+				if id := govee.NormalizeID(a.slots[n-1].DeviceID); id != "" {
+					out[id] = true
+				}
+			}
+		}
+		return out
+	}
+	return ids(a.pool), ids(a.lastPool)
+}
+
+// repoolLocked puts those lamps back in the pool on whichever pads hold them
+// now, after the pad map has been replaced. Caller holds a.mu.
+func (a *App) repoolLocked(lit, last map[string]bool) {
+	a.pool = map[int]bool{}
+	var lastPool map[int]bool
+	for i, s := range a.slots {
+		id := govee.NormalizeID(s.DeviceID)
+		if id == "" {
+			continue
+		}
+		if lit[id] {
+			a.pool[i+1] = true
+		}
+		if last[id] {
+			if lastPool == nil {
+				lastPool = map[int]bool{}
+			}
+			lastPool[i+1] = true
+		}
+	}
+	a.lastPool = lastPool
 }
 
 func (a *App) CloseConfig() error {
@@ -3142,6 +3267,7 @@ func (a *App) CloseConfig() error {
 		return fmt.Errorf("save the pad map before leaving config")
 	}
 	a.setupOpen = false
+	configOpen.Store(false)
 	a.mu.Unlock()
 	if a.ble != nil {
 		a.ble.SetKeepScanning(false)
@@ -3200,9 +3326,11 @@ func (a *App) SaveMappings(slots []config.SlotBinding) error {
 		return err
 	}
 	a.mu.Lock()
+	lit, last := a.poolDevicesLocked()
 	a.slots = normalized.Slots
 	a.configured = true
-	a.pool = map[int]bool{}
+	a.unbound = nil
+	a.repoolLocked(lit, last)
 	a.mu.Unlock()
 	a.emitState()
 	go a.refreshDevices()
@@ -3243,6 +3371,7 @@ func (a *App) PersistNow() error {
 	}
 	a.mu.Lock()
 	a.mapDirty = false // the map just written is the one on screen
+	a.unbound = nil
 	a.mu.Unlock()
 	return config.SaveSettings(s)
 }
@@ -3273,13 +3402,13 @@ func (a *App) SaveCCCalibration(min, max int) error {
 	s := a.settings
 	s.MidiCCMin = min
 	s.MidiCCMax = max
+	a.settings = s
 	a.mu.Unlock()
-	if err := config.SaveSettings(s); err != nil {
+	if err := a.writeSettings(); err != nil {
 		return err
 	}
 	a.mu.Lock()
-	a.settings = s
-	a.midiCfg = s.MIDI()
+	a.midiCfg = a.settings.MIDI()
 	if a.midi != nil {
 		a.midi.Update(a.midiCfg)
 	}
@@ -3320,13 +3449,13 @@ func (a *App) SaveSettings(in SettingsView) error {
 	if s.FadeDrift > config.MaxFadeDrift {
 		s.FadeDrift = config.MaxFadeDrift
 	}
+	a.settings = s
 	a.mu.Unlock()
-	if err := config.SaveSettings(s); err != nil {
+	if err := a.writeSettings(); err != nil {
 		return err
 	}
 	a.mu.Lock()
-	a.settings = s
-	a.midiCfg = s.MIDI()
+	a.midiCfg = a.settings.MIDI()
 	if a.midi != nil {
 		a.midi.Update(a.midiCfg)
 	}
@@ -3341,7 +3470,7 @@ func (a *App) SetConfigAPIKey(key string) error {
 	s.GoveeAPIKey = strings.TrimSpace(key)
 	a.settings = s
 	a.mu.Unlock()
-	if err := config.SaveSettings(s); err != nil {
+	if err := a.writeSettings(); err != nil {
 		return err
 	}
 	a.emitState()

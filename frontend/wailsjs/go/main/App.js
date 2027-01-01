@@ -214,6 +214,10 @@ export function SetWarmness(arg1) {
   return window['go']['main']['App']['SetWarmness'](arg1);
 }
 
+export function SetWebAddr(arg1) {
+  return window['go']['main']['App']['SetWebAddr'](arg1);
+}
+
 export function SetWebAssets(arg1) {
   return window['go']['main']['App']['SetWebAssets'](arg1);
 }

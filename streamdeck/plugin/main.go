@@ -61,6 +61,9 @@ const (
 	// are, so a pad toggled from the HUD or the numpad in the meantime does not
 	// make the next turn jump.
 	sweepIdle = 2 * time.Second
+	// sweepStopped is the target after a push of the knob: no walk, and the
+	// next turn counts from the room as it then is.
+	sweepStopped = -1
 )
 
 func main() {
@@ -148,9 +151,12 @@ type instance struct {
 	// so the light name is only a starting point: the plugin seeds it, and
 	// from the first manual edit onward it leaves the title alone.
 	custom bool
-	// seeded guards the one-time write of the light name, so a title the user
+	// title is the pad title the plugin last wrote and prevTitle the one
+	// before it; titled is set once there is one. A title is written again
+	// only when the light's name or binding changes, so one the user typed or
 	// deliberately cleared is not re-filled on the next state push.
-	seeded bool
+	title, prevTitle string
+	titled           bool
 	// knob is which page a monitor bar dial is on: knobBrightness,
 	// knobScene, or "" for temperature. Pushing the dial moves to the next.
 	// Held here rather than read back from settings on every event, because
@@ -230,7 +236,9 @@ type plugin struct {
 	// time; sweepWake nudges it awake.
 	sweepTarget int
 	sweepAt     time.Time
-	sweepWake   chan struct{}
+	// sweeping is set while sweepLoop is walking towards the target.
+	sweeping  bool
+	sweepWake chan struct{}
 
 	// What each Tapo plug last reported, by host, and a nudge for plugLoop to
 	// poll now rather than at the next tick.
@@ -375,24 +383,46 @@ func (p *plugin) sendPads(ev sd.Event, st lw.State, have bool) {
 // against the light name is what distinguishes the two.
 func (p *plugin) onTitleChanged(ev sd.Event) {
 	p.mu.Lock()
+	defer p.mu.Unlock()
 	inst := p.contexts[ev.Context]
-	if inst == nil || inst.action != actPad {
-		p.mu.Unlock()
+	if inst == nil || inst.action != actPad || !inst.titled {
 		return
 	}
-	seeded, st, have := inst.seeded, p.state, p.haveState
-	p.mu.Unlock()
-	if !seeded || !have {
-		return
+	inst.custom = inst.titleIsUsers(ev.Payload.Title)
+}
+
+// titleIsUsers reports whether a title Stream Deck reports on a pad key is one
+// a person typed: anything other than a string the plugin wrote. The title
+// before the current one counts as the plugin's too, since word of it can
+// arrive after the next has been written.
+func (inst *instance) titleIsUsers(title string) bool {
+	return title != inst.title && title != inst.prevTitle
+}
+
+// padTitle is the title the plugin gives a pad key: the light's name, or that
+// the pad has no light.
+func padTitle(pad *lw.Pad, n int) string {
+	if pad == nil || !pad.Bound {
+		return "pad " + strconv.Itoa(n) + "\nunbound"
 	}
-	want := ""
-	if pad := st.Pad(inst.settings.Pad); pad != nil {
-		want = wrapTitle(pad.Name)
+	label := wrapTitle(pad.Name)
+	if pad.Link == "" {
+		// Appended after wrapping: wrapTitle re-flows on whitespace and
+		// would otherwise swallow this deliberate line break.
+		label += "\n(no link)"
 	}
-	p.mu.Lock()
-	// Anything other than the exact string the plugin wrote is the user's.
-	inst.custom = ev.Payload.Title != want
-	p.mu.Unlock()
+	return label
+}
+
+// takeTitle records want as the pad key's title and reports whether it has to
+// be written: the user has typed none of their own, and it is not the one
+// already there. Caller holds p.mu.
+func (inst *instance) takeTitle(want string) bool {
+	if inst.custom || (inst.titled && inst.title == want) {
+		return false
+	}
+	inst.prevTitle, inst.title, inst.titled = inst.title, want, true
+	return true
 }
 
 func (p *plugin) trackContext(ev sd.Event) {
@@ -520,7 +550,11 @@ func (p *plugin) press(ev sd.Event) {
 		}
 	case actSweep:
 		// Pushing the knob is the shortcut past the slow walk: everything off,
-		// or everything back on. The next turn re-anchors from there.
+		// or everything back on. It ends a walk still under way, which would
+		// otherwise undo it, and the next turn re-anchors from there.
+		p.mu.Lock()
+		p.sweepTarget, p.sweepAt = sweepStopped, time.Time{}
+		p.mu.Unlock()
 		cmds = []string{"ALL_TOGGLE"}
 	case actStatus:
 		// The status key is the "is anything on?" key, so pressing it answers
@@ -566,6 +600,15 @@ func (p *plugin) run(context string, cmds ...string) {
 		if err != nil {
 			log.Printf("command %q: %v", cmd, err)
 			p.sd.ShowAlert(context)
+			// Stream Deck flips a two-state key when it is pressed, whether or
+			// not anything happened. Show what is still true.
+			p.mu.Lock()
+			inst := p.contexts[context]
+			last, have := p.state, p.haveState
+			p.mu.Unlock()
+			if inst != nil && have {
+				p.render(inst, last)
+			}
 			return
 		}
 		p.applyState(st)
@@ -764,7 +807,9 @@ func (p *plugin) rotateSweep(ev sd.Event) {
 	}
 
 	p.mu.Lock()
-	if time.Since(p.sweepAt) > sweepIdle {
+	// A walk still under way keeps its target however long it takes: anchoring
+	// again part-way would count from a room only half changed.
+	if p.sweepTarget == sweepStopped || (!p.sweeping && time.Since(p.sweepAt) > sweepIdle) {
 		p.sweepTarget = on
 	}
 	p.sweepTarget = clampInt(p.sweepTarget+ticks, 0, total)
@@ -783,11 +828,14 @@ func (p *plugin) rotateSweep(ev sd.Event) {
 // next light rather than fought over.
 func (p *plugin) sweepLoop() {
 	for range p.sweepWake {
+		p.mu.Lock()
+		p.sweeping = true
+		p.mu.Unlock()
 		for {
 			p.mu.Lock()
 			st, have, target := p.state, p.haveState, p.sweepTarget
 			p.mu.Unlock()
-			if !have {
+			if !have || target == sweepStopped {
 				break
 			}
 			pad, on, done := sweepStep(st, target)
@@ -806,6 +854,9 @@ func (p *plugin) sweepLoop() {
 			p.applyState(next)
 			time.Sleep(sweepStepDelay)
 		}
+		p.mu.Lock()
+		p.sweeping = false
+		p.mu.Unlock()
 	}
 }
 
@@ -919,6 +970,10 @@ func (p *plugin) render(inst *instance, st lw.State) {
 	wasOffline := inst.offline
 	inst.offline = false
 	dial := inst.controller == encoder
+	if wasOffline && !dial {
+		// The empty title below takes a pad key's light name with it.
+		inst.prevTitle, inst.title, inst.titled = inst.title, "", false
+	}
 	p.mu.Unlock()
 	if wasOffline && !dial {
 		// An empty title hands the key back to whatever the user typed.
@@ -929,32 +984,18 @@ func (p *plugin) render(inst *instance, st lw.State) {
 		// Driven by their own loops, not by Lightwave's state.
 	case actPad:
 		pad := st.Pad(inst.settings.Pad)
+		// The light's name is only a starting point: a title typed in Stream
+		// Deck is left alone, and the dark key state carries "unbound".
+		want := padTitle(pad, inst.settings.Pad)
 		p.mu.Lock()
-		custom := inst.custom
-		// Seed the light's name the first time this key is seen, then leave the
-		// title alone so a shorter name typed in Stream Deck survives.
-		seed := !inst.seeded && !custom
-		if seed && pad != nil && pad.Bound {
-			inst.seeded = true
-		}
+		write := inst.takeTitle(want)
 		p.mu.Unlock()
+		if write {
+			p.sd.SetTitle(inst.context, want)
+		}
 		if pad == nil || !pad.Bound {
-			// Unbound is worth saying, but not at the cost of a title the user
-			// typed — their label stays, and the dark key state carries it.
-			if !custom {
-				p.sd.SetTitle(inst.context, "pad "+strconv.Itoa(inst.settings.Pad)+"\nunbound")
-			}
 			p.sd.SetState(inst.context, 0)
 			return
-		}
-		if seed {
-			label := wrapTitle(pad.Name)
-			if pad.Link == "" {
-				// Appended after wrapping: wrapTitle re-flows on whitespace and
-				// would otherwise swallow this deliberate line break.
-				label += "\n(no link)"
-			}
-			p.sd.SetTitle(inst.context, label)
 		}
 		if pad.On {
 			p.sd.SetState(inst.context, 1)

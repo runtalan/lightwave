@@ -3,6 +3,7 @@
 package govee
 
 import (
+	"bytes"
 	"log"
 	"strings"
 	"sync"
@@ -347,13 +348,22 @@ func latestPackets(pkts [][]byte) [][]byte {
 	for i, p := range pkts {
 		last[kind(p)] = i
 	}
-	out := make([][]byte, 0, len(last))
+	out := make([][]byte, 0, len(last)+1)
 	for i, p := range pkts {
-		if last[kind(p)] == i {
+		switch {
+		case last[kind(p)] == i:
+			out = append(out, p)
+		case isPower(p) && i+1 < len(pkts) && last[kind(p)] == i+1 && bytes.Equal(p, pkts[i+1]):
+			// SendTurn sends a classic bulb its power frame twice on purpose:
+			// they routinely ignore the first one after a connect.
 			out = append(out, p)
 		}
 	}
 	return out
+}
+
+func isPower(p []byte) bool {
+	return len(p) >= 2 && p[0] == 0x33 && p[1] == 0x01
 }
 
 // ensure asks the backend for a live connection and waits for it to report

@@ -93,7 +93,7 @@ func TestWebCallRefusesNonControlMethods(t *testing.T) {
 		"Quit", "HideHUD", "ShowHUD", "OpenConfig", "CloseConfig", "ToggleWindow",
 		"SaveMappings", "CommitMappings", "PersistNow", "AssignSlot", "MoveSlot", "RenameSlot",
 		"FillRemaining", "SaveSettings", "SetConfigAPIKey", "Discover", "ScanLAN",
-		"GetDevices", "StartWindowDrag", "SetWebEnabled", "SetWebConfig",
+		"GetDevices", "StartWindowDrag", "SetWebEnabled", "SetWebConfig", "SetWebAddr",
 	} {
 		if _, err := a.webCall(m, nil); err == nil {
 			t.Errorf("webCall(%q) was allowed; it must be refused", m)

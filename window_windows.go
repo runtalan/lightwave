@@ -3,6 +3,7 @@
 package main
 
 import (
+	"sync"
 	"syscall"
 	"unsafe"
 
@@ -93,24 +94,39 @@ func forceForeground(hwnd uintptr) {
 	procSetForegroundWindow.Call(hwnd)
 }
 
+// Windows never frees a callback and allows two thousand of them, so the one
+// EnumWindows needs is made once. dockReopenLoop asks several times a second:
+// a new one each time ended the process about ten minutes after the HUD was
+// hidden.
+var (
+	enumMu    sync.Mutex
+	enumOnce  sync.Once
+	enumCB    uintptr
+	enumPID   uint32
+	enumFound uintptr
+)
+
 func appHWND() uintptr {
-	pid := windows.GetCurrentProcessId()
-	var found uintptr
-	cb := syscall.NewCallback(func(hwnd, lparam uintptr) uintptr {
-		var wpid uint32
-		procGetWindowThreadProcessId.Call(hwnd, uintptr(unsafe.Pointer(&wpid)))
-		if wpid != pid {
-			return 1
-		}
-		owner, _, _ := procGetWindow.Call(hwnd, gwOwner)
-		if owner != 0 {
-			return 1
-		}
-		found = hwnd
-		return 0
+	enumMu.Lock()
+	defer enumMu.Unlock()
+	enumOnce.Do(func() {
+		enumCB = syscall.NewCallback(func(hwnd, lparam uintptr) uintptr {
+			var wpid uint32
+			procGetWindowThreadProcessId.Call(hwnd, uintptr(unsafe.Pointer(&wpid)))
+			if wpid != enumPID {
+				return 1
+			}
+			owner, _, _ := procGetWindow.Call(hwnd, gwOwner)
+			if owner != 0 {
+				return 1
+			}
+			enumFound = hwnd
+			return 0
+		})
 	})
-	procEnumWindows.Call(cb, 0)
-	return found
+	enumPID, enumFound = windows.GetCurrentProcessId(), 0
+	procEnumWindows.Call(enumCB, 0)
+	return enumFound
 }
 
 // watchActivation is nil on Windows, where dockReopenLoop polls the

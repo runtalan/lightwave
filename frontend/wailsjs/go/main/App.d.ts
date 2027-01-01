@@ -112,6 +112,8 @@ export function SetSlotTrim(arg1:number,arg2:number):Promise<main.HUDState>;
 
 export function SetWarmness(arg1:number):Promise<main.HUDState>;
 
+export function SetWebAddr(arg1:string):Promise<main.SettingsView>;
+
 export function SetWebAssets(arg1:fs.FS):Promise<void>;
 
 export function SetWebConfig(arg1:string,arg2:string):Promise<main.SettingsView>;

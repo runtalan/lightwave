@@ -330,8 +330,13 @@ func (a *App) applyBarScene(restore bool) {
 		return
 	}
 	if !ok {
-		// The fade picks the bar back up on its own next tick.
-		if !restore || dancing {
+		if !restore {
+			return
+		}
+		if dancing {
+			// The fade picks the bar back up on its own next tick, unless
+			// the bar has a colour of its own, which the fade leaves alone.
+			a.paintOwnOnly(func(d lampDest) bool { return govee.HasFrontLight(d.Model) })
 			return
 		}
 		if warm {

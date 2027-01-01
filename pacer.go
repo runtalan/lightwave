@@ -97,14 +97,19 @@ func (a *App) saveSettingsSoon() {
 // saveSettingsNow writes a.settings as they stand once it is this save's turn,
 // so of two saves racing each other the later one always holds the latest.
 func (a *App) saveSettingsNow() {
+	if err := a.writeSettings(); err != nil {
+		log.Printf("persist settings: %v", err)
+	}
+}
+
+// writeSettings is saveSettingsNow for a caller that reports the error.
+func (a *App) writeSettings() error {
 	a.saveMu.Lock()
 	defer a.saveMu.Unlock()
 	a.mu.Lock()
 	s := a.settings
 	a.mu.Unlock()
-	if err := config.SaveSettings(s); err != nil {
-		log.Printf("persist settings: %v", err)
-	}
+	return config.SaveSettings(s)
 }
 
 // saveSlots writes the pad map as it stands once it is this save's turn.

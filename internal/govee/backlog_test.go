@@ -43,3 +43,14 @@ func TestRampStartsWhereTheLampIs(t *testing.T) {
 		t.Fatalf("ramp from 20 to 40 began with %s", sent[0])
 	}
 }
+
+// A classic bulb is sent its power frame twice on purpose; folding a backlog
+// must leave the pair.
+func TestLatestPacketsKeepsADoubledPowerFrame(t *testing.T) {
+	on, off := blePacketPower(true), blePacketPower(false)
+	dim := blePacketBrightness(10)
+	got := latestPackets([][]byte{off, off, dim, on, on, blePacketBrightness(90)})
+	if len(got) != 3 || !bytes.Equal(got[0], on) || !bytes.Equal(got[1], on) {
+		t.Fatalf("kept % x, want the two newest power frames and one brightness", got)
+	}
+}
