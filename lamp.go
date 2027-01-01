@@ -54,7 +54,14 @@ func (a *App) NudgeBrightness(delta int) {
 		return
 	}
 	a.mu.Lock()
-	slider := clampBrightness(a.brightness + delta)
+	// A slider at 0 and at 1 send the lamps the same level, so count upwards
+	// from 1: from 0 every lamp would end one point above the slider, and
+	// carry that as a trim from then on.
+	base := a.brightness
+	if base < 1 && delta > 0 {
+		base = 1
+	}
+	slider := clampBrightness(base + delta)
 	changed := false
 	for i := range a.slots {
 		if a.slots[i].DeviceID == "" {

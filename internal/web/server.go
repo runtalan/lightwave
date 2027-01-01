@@ -225,21 +225,42 @@ func (s *Server) guard(next http.Handler) http.Handler {
 		s.mu.Lock()
 		token := s.token
 		s.mu.Unlock()
-		if token != "" && !tokenOK(r, token) {
-			http.Error(w, "forbidden", http.StatusForbidden)
-			return
+		if token != "" {
+			if !tokenOK(r, token) {
+				http.Error(w, "forbidden", http.StatusForbidden)
+				return
+			}
+			if subtleEqual(r.URL.Query().Get("token"), token) {
+				// A browser opened with the token in the address. The page's
+				// own script, styles and later visits cannot carry it there,
+				// so it goes with them as a cookie, which no other site's
+				// page can send or read.
+				http.SetCookie(w, &http.Cookie{
+					Name: tokenCookie, Value: token, Path: "/",
+					MaxAge: 365 * 24 * 60 * 60, HttpOnly: true,
+					SameSite: http.SameSiteStrictMode,
+				})
+			}
 		}
 		next.ServeHTTP(w, r)
 	})
 }
 
-// tokenOK accepts the token from a header or the query string. EventSource
-// cannot set headers, so the SSE stream needs the query form.
+// tokenCookie carries the token for a browser that was once opened with it.
+const tokenCookie = "lw_token"
+
+// tokenOK accepts the token from a header, the query string, or the cookie
+// guard sets. EventSource cannot set headers, so the SSE stream needs the
+// query form; a page's scripts and styles can carry only the cookie.
 func tokenOK(r *http.Request, want string) bool {
 	if got := r.Header.Get("X-Lightwave-Token"); got != "" {
 		return subtleEqual(got, want)
 	}
-	return subtleEqual(r.URL.Query().Get("token"), want)
+	if got := r.URL.Query().Get("token"); got != "" {
+		return subtleEqual(got, want)
+	}
+	c, err := r.Cookie(tokenCookie)
+	return err == nil && subtleEqual(c.Value, want)
 }
 
 // subtleEqual compares in constant time, so a token cannot be recovered by

@@ -52,3 +52,44 @@ func TestCallNeedsJSON(t *testing.T) {
 		t.Fatalf("status %d, want 415", resp.StatusCode)
 	}
 }
+
+// A browser opened with the token in the address has to be able to load the
+// page's own script and come back later, neither of which can carry it there.
+func TestTokenFollowsTheBrowserAsACookie(t *testing.T) {
+	s := startTest(t, Options{Token: "s3cret"})
+	base := "http://" + s.Addr()
+	get := func(path, cookie string) *http.Response {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodGet, base+path, nil)
+		if cookie != "" {
+			req.Header.Set("Cookie", cookie)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp
+	}
+	cookie := ""
+	for _, c := range get("/?token=s3cret", "").Cookies() {
+		if !c.HttpOnly || c.SameSite != http.SameSiteStrictMode {
+			t.Fatalf("cookie %+v must be HttpOnly and SameSite=Strict", c)
+		}
+		cookie = c.Name + "=" + c.Value
+	}
+	if cookie == "" {
+		t.Fatal("opening the page with the token set no cookie")
+	}
+	for _, path := range []string{"/_lw/bridge.js", "/"} {
+		if got := get(path, cookie).StatusCode; got != http.StatusOK {
+			t.Fatalf("%s with the cookie: status %d, want 200", path, got)
+		}
+		if got := get(path, "lw_token=wrong").StatusCode; got != http.StatusForbidden {
+			t.Fatalf("%s with a wrong cookie: status %d, want 403", path, got)
+		}
+	}
+	if len(get("/?token=wrong", "").Cookies()) != 0 {
+		t.Fatal("a wrong token was handed a cookie")
+	}
+}

@@ -4,11 +4,13 @@ package main
 
 /*
 #cgo CFLAGS: -x objective-c
-#cgo LDFLAGS: -framework ApplicationServices -framework Foundation
+#cgo LDFLAGS: -framework ApplicationServices -framework Foundation -framework AppKit
 #import <ApplicationServices/ApplicationServices.h>
 #import <Foundation/Foundation.h>
+#import <AppKit/AppKit.h>
 
 extern void goGlobalNumpadKey(int keycode);
+extern int goConfigOpen(void);
 
 static CFMachPortRef lw_key_tap = NULL;
 static CFRunLoopSourceRef lw_key_source = NULL;
@@ -31,10 +33,15 @@ static CGEventRef lw_key_callback(CGEventTapProxy proxy, CGEventType type,
 		if (lw_key_tap != NULL) CGEventTapEnable(lw_key_tap, true);
 		return event;
 	}
-	if (type != kCGEventKeyDown ||
-		CGEventGetIntegerValueField(event, kCGKeyboardEventAutorepeat)) return event;
+	if (type != kCGEventKeyDown) return event;
 	CGKeyCode key = (CGKeyCode)CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
 	if (!lw_is_lightwave_key(key)) return event;
+	// Config has fields to type numbers into, and picks pads with these keys
+	// itself. This runs on the main thread, where NSApp may be asked.
+	if (goConfigOpen() && [NSApp isActive]) return event;
+	// A held key is swallowed like the press that began it: passed on, the
+	// repeats would type into whatever application is in front.
+	if (CGEventGetIntegerValueField(event, kCGKeyboardEventAutorepeat)) return NULL;
 	goGlobalNumpadKey((int)key);
 	// These keys are explicitly Lightwave controls, so don't also type into the
 	// foreground application while they change a light.
@@ -98,6 +105,17 @@ func stopGlobalNumpad() {
 	globalNumpad.Lock()
 	globalNumpad.handler = nil
 	globalNumpad.Unlock()
+}
+
+// goConfigOpen reports whether the Config window is showing. It is called from
+// the event tap on the main thread, so it must not wait on a lock.
+//
+//export goConfigOpen
+func goConfigOpen() C.int {
+	if configOpen.Load() {
+		return 1
+	}
+	return 0
 }
 
 //export goGlobalNumpadKey

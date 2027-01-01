@@ -200,7 +200,7 @@ func (a *App) SetWebEnabled(on bool) (SettingsView, error) {
 	} else if a.webSrv != nil {
 		err = a.webSrv.Stop()
 	}
-	if saveErr := config.SaveSettings(a.currentSettings()); saveErr != nil && err == nil {
+	if saveErr := a.writeSettings(); saveErr != nil && err == nil {
 		err = saveErr
 	}
 	a.emitState()
@@ -220,7 +220,7 @@ func (a *App) SetLaunchAtLogin(on bool) (SettingsView, error) {
 	a.mu.Lock()
 	a.settings.LaunchAtLogin = on
 	a.mu.Unlock()
-	if saveErr := config.SaveSettings(a.currentSettings()); saveErr != nil {
+	if saveErr := a.writeSettings(); saveErr != nil {
 		err = saveErr
 	}
 	a.emitState()
@@ -228,8 +228,18 @@ func (a *App) SetLaunchAtLogin(on bool) (SettingsView, error) {
 }
 
 // SetWebConfig updates the listen address and token, restarting the server if
-// it is running so the change takes effect at once.
+// it is running so the change takes effect at once. An empty token clears it.
 func (a *App) SetWebConfig(addr, token string) (SettingsView, error) {
+	token = strings.TrimSpace(token)
+	return a.setWeb(addr, &token)
+}
+
+// SetWebAddr updates the listen address and leaves the token as it is.
+func (a *App) SetWebAddr(addr string) (SettingsView, error) {
+	return a.setWeb(addr, nil)
+}
+
+func (a *App) setWeb(addr string, token *string) (SettingsView, error) {
 	addr = strings.TrimSpace(addr)
 	if addr == "" {
 		addr = config.DefaultWebAddr
@@ -237,12 +247,14 @@ func (a *App) SetWebConfig(addr, token string) (SettingsView, error) {
 	a.mu.Lock()
 	s := a.settings
 	s.WebAddr = addr
-	s.WebToken = strings.TrimSpace(token)
+	if token != nil {
+		s.WebToken = *token
+	}
 	a.settings = s
 	running := s.WebEnabled
 	a.mu.Unlock()
 
-	if err := config.SaveSettings(a.currentSettings()); err != nil {
+	if err := a.writeSettings(); err != nil {
 		return a.settingsView(), err
 	}
 	if running && a.webSrv != nil {
@@ -255,12 +267,6 @@ func (a *App) SetWebConfig(addr, token string) (SettingsView, error) {
 	}
 	a.emitState()
 	return a.settingsView(), nil
-}
-
-func (a *App) currentSettings() config.Settings {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.settings
 }
 
 func (a *App) settingsView() SettingsView {
