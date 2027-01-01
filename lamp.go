@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"log"
 	"time"
 
 	"lightwave/internal/color"
@@ -72,26 +71,17 @@ func (a *App) NudgeBrightness(delta int) {
 		}
 		a.slots[i].Trim = trim
 		changed = true
-		if ip, _, _ := a.slotLinkLocked(i + 1); ip != "" {
-			if a.trimDirty == nil {
-				a.trimDirty = map[string]bool{}
-			}
-			a.trimDirty[ip] = true
-		}
+		a.markTrimLocked(i + 1)
 	}
 	a.brightness = slider
 	a.lastBrightTouch = time.Now()
-	var snapshot config.SlotFile
-	if changed {
-		snapshot = config.SlotFile{Configured: a.configured, Slots: append([]config.SlotBinding(nil), a.slots...)}
-	}
+	// Under the lock, with brightness: the pump copies one onto the other, and
+	// stored late it would put the slider back and lose this turn of the dial.
+	a.pendingBright.Store(int32(slider))
 	a.mu.Unlock()
 	if changed {
-		if err := config.SaveSlotFile(snapshot); err != nil {
-			log.Printf("brightness nudge: save failed: %v", err)
-		}
+		a.saveSlots()
 	}
-	a.pendingBright.Store(int32(slider))
 	select {
 	case a.brightKick <- struct{}{}:
 	default:
@@ -99,10 +89,10 @@ func (a *App) NudgeBrightness(delta int) {
 	a.scheduleStateEmit()
 }
 
-// releaseOwnColors returns every lamp with a colour of its own to the room's,
-// and reports whether any was. Changing the room's palette, warmness or mode
-// means the whole room, so a lamp set apart with a dial must not sit it out.
-// The caller repaints.
+// releaseOwnColors returns every lamp with a colour of its own, and a bar's
+// Govee scene, to the room's, and reports whether any were. Changing the room's
+// palette, warmness or mode means the whole room, so a lamp set apart with a
+// dial must not sit it out. The caller repaints.
 func (a *App) releaseOwnColors() bool {
 	a.mu.Lock()
 	released := false
@@ -112,17 +102,29 @@ func (a *App) releaseOwnColors() bool {
 			released = true
 		}
 	}
-	var snapshot config.SlotFile
-	if released {
-		snapshot = config.SlotFile{Configured: a.configured, Slots: append([]config.SlotBinding(nil), a.slots...)}
-	}
+	sceneOver := a.endBarSceneLocked()
 	a.mu.Unlock()
 	if released {
-		if err := config.SaveSlotFile(snapshot); err != nil {
-			log.Printf("lamp colour: save failed: %v", err)
-		}
+		a.saveSlots()
 	}
-	return released
+	if sceneOver {
+		a.saveSettingsNow()
+	}
+	return released || sceneOver
+}
+
+// endBarSceneLocked stops a Govee scene holding a monitor bar's back light
+// against the painters, and reports whether one was. The back light being
+// switched off is a choice about the light, not a colour, so that one stays.
+// The caller holds a.mu, and saves the settings and repaints when it was.
+func (a *App) endBarSceneLocked() bool {
+	if a.barScene == "" || a.barScene == barBackOff {
+		return false
+	}
+	a.barScene = ""
+	a.barSceneGen++ // a scene still waiting to be sent must not land
+	a.settings.BarScene = ""
+	return true
 }
 
 // SetSlotColor gives one pad's lamp a colour of its own: mode is
@@ -157,10 +159,12 @@ func (a *App) SetSlotColor(slot int, mode, palette string, kelvin int) error {
 	b.Color, b.Palette, b.Kelvin = mode, palette, kelvin
 	lit := a.pool[slot]
 	ip, _, _ := a.slotLinkLocked(slot)
-	snapshot := config.SlotFile{Configured: a.configured, Slots: append([]config.SlotBinding(nil), a.slots...)}
+	// A scene on the bar would leave the colour just chosen for it unseen.
+	sceneOver := govee.HasFrontLight(b.Model) && a.endBarSceneLocked()
 	a.mu.Unlock()
-	if err := config.SaveSlotFile(snapshot); err != nil {
-		log.Printf("lamp colour: save failed: %v", err)
+	a.saveSlots()
+	if sceneOver {
+		a.saveSettingsNow()
 	}
 	switch {
 	case !lit || ip == "":
@@ -242,6 +246,7 @@ func (a *App) paintOwn(d lampDest, turnOn bool) {
 	// Some controllers keep a level per colour mode; reassert it, as
 	// paintScene does.
 	_ = govee.SendBrightness(d.IP, level)
+	a.reassertFrontLevel(d)
 	a.mu.Lock()
 	if a.lastColor == nil {
 		a.lastColor = map[string]color.RGBK{}

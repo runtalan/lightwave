@@ -221,6 +221,10 @@ type Settings struct {
 	// lamps that carry one beside their colour LEDs (govee.HasFrontLight).
 	// It is held apart from Warmness so it survives palette and solid modes.
 	FrontWarmth int `json:"frontWarmth"`
+	// FrontLevel is how bright that front light is, 1 to 100 percent, beside
+	// the lamp's overall brightness. 0 means it was never set here, so the
+	// lamp keeps whatever level it was given elsewhere.
+	FrontLevel int `json:"frontLevel,omitempty"`
 	// BarScene names the Govee scene playing on a front-light lamp's colour
 	// LEDs (the monitor bar's back light). Empty: they follow the room.
 	BarScene string `json:"barScene,omitempty"`
@@ -263,6 +267,7 @@ type settingsFile struct {
 	WarmMode        *bool   `json:"warmMode"`
 	Warmness        *int    `json:"warmness"`
 	FrontWarmth     *int    `json:"frontWarmth"`
+	FrontLevel      *int    `json:"frontLevel"`
 	BarScene        *string `json:"barScene"`
 	FadeSeconds     *int    `json:"fadeSeconds"`
 	FadeDrift       *int    `json:"fadeDrift"`
@@ -465,6 +470,9 @@ func LoadSettings() Settings {
 	if raw.FrontWarmth != nil {
 		s.FrontWarmth = *raw.FrontWarmth
 	}
+	if raw.FrontLevel != nil {
+		s.FrontLevel = max(0, min(100, *raw.FrontLevel))
+	}
 	if raw.BarScene != nil {
 		s.BarScene = *raw.BarScene
 	}
@@ -523,9 +531,34 @@ func SaveSettings(s Settings) error {
 	}
 	path := SettingsPath()
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return os.WriteFile("config.json", b, 0o600)
+		path = "config.json"
 	}
-	return os.WriteFile(path, b, 0o600)
+	return writeFileAtomic(path, b)
+}
+
+// writeMu keeps two saves from interleaving on the same file.
+var writeMu sync.Mutex
+
+// writeFileAtomic replaces path in one step, so a crash or a second writer
+// part-way through cannot leave a half-written file, which would load as an
+// empty pad map or default settings.
+func writeFileAtomic(path string, b []byte) error {
+	writeMu.Lock()
+	defer writeMu.Unlock()
+	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name()) // a no-op once renamed
+	// CreateTemp makes the file 0600, the mode these files have always had.
+	if _, err := tmp.Write(b); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
 }
 
 // EnvFileHint names the .env file the app loaded, for display in Config.
@@ -700,7 +733,7 @@ func SaveSlotFile(f SlotFile) error {
 	}
 	path := MappingPath()
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return os.WriteFile("slots.json", b, 0o600)
+		path = "slots.json"
 	}
-	return os.WriteFile(path, b, 0o600)
+	return writeFileAtomic(path, b)
 }

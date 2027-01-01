@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log"
+	"mime"
 	"net"
 	"net/http"
 	"net/netip"
@@ -173,19 +174,15 @@ func (s *Server) Addr() string {
 }
 
 // Publish pushes an event to every connected browser. Never blocks: a client
-// that is not draining simply misses an update, which is right for state
-// snapshots where only the newest matters.
+// that is not draining loses the oldest update waiting, since these are state
+// snapshots and only the newest matters.
 func (s *Server) Publish(event string, data any) {
 	s.mu.Lock()
-	if !s.running || len(s.subs) == 0 {
-		s.mu.Unlock()
+	idle := !s.running || len(s.subs) == 0
+	s.mu.Unlock()
+	if idle {
 		return
 	}
-	subs := make([]chan []byte, 0, len(s.subs))
-	for ch := range s.subs {
-		subs = append(subs, ch)
-	}
-	s.mu.Unlock()
 
 	body, err := json.Marshal(struct {
 		Event string `json:"event"`
@@ -195,7 +192,19 @@ func (s *Server) Publish(event string, data any) {
 		return
 	}
 	frame := append(append([]byte("data: "), body...), '\n', '\n')
-	for _, ch := range subs {
+	// Held throughout, so Stop cannot close a channel about to be sent on.
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for ch := range s.subs {
+		select {
+		case ch <- frame:
+			continue
+		default:
+		}
+		select {
+		case <-ch:
+		default:
+		}
 		select {
 		case ch <- frame:
 		default:
@@ -242,6 +251,13 @@ func subtleEqual(got, want string) bool {
 func (s *Server) handleCall(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	// A web page anywhere can have a browser on this network post plain text
+	// here. Asking for JSON makes the browser check with us first, and nothing
+	// here says yes.
+	if ct, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); ct != "application/json" {
+		http.Error(w, "unsupported media type", http.StatusUnsupportedMediaType)
 		return
 	}
 	var req struct {

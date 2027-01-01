@@ -270,6 +270,28 @@ func SendLightSource(ip string, source byte, on bool) error {
 	return sendPtReal(ip, [][]byte{pkt})
 }
 
+// frontSegment is the H2800's white front light in the zone mask its segment
+// writes take: 0-7 are the ambient strips, 8-15 the back, 16 the front.
+const frontSegment = 16
+
+// SendFrontLevel sets how bright a lamp's front light is, 1 to 100 percent,
+// beside the level SendBrightness gives the whole lamp, and leaves its other
+// light sources alone. It puts the lamp in segment mode, which ends a running
+// scene, so a caller keeping one going starts it again after.
+func SendFrontLevel(ip string, percent int) error {
+	if strings.TrimSpace(ip) == "" {
+		return nil
+	}
+	percent = max(1, min(100, percent))
+	const mask = 1 << frontSegment
+	pkt := blePacket([]byte{0x33, 0x05, 0x15, 0x02, byte(percent),
+		byte(mask & 0xFF), byte(mask >> 8 & 0xFF), byte(mask >> 16)})
+	if IsBLE(ip) {
+		return bleSend(ip, pkt)
+	}
+	return sendPtReal(ip, [][]byte{pkt})
+}
+
 // SendScene starts a scene on a lamp's colour LEDs.
 func SendScene(ip string, sc Scene) error {
 	if strings.TrimSpace(ip) == "" {

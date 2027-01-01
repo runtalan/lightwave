@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"lightwave/internal/config"
+	"lightwave/internal/govee"
 )
 
 // pacer runs a repaint at most once per interval, however fast it is asked
@@ -93,12 +94,52 @@ func (a *App) saveSettingsSoon() {
 	a.saveTimer.Reset(settingsSaveDelay)
 }
 
+// saveSettingsNow writes a.settings as they stand once it is this save's turn,
+// so of two saves racing each other the later one always holds the latest.
 func (a *App) saveSettingsNow() {
+	a.saveMu.Lock()
+	defer a.saveMu.Unlock()
 	a.mu.Lock()
 	s := a.settings
 	a.mu.Unlock()
 	if err := config.SaveSettings(s); err != nil {
 		log.Printf("persist settings: %v", err)
+	}
+}
+
+// saveSlots writes the pad map as it stands once it is this save's turn.
+//
+// While Config holds pad edits the user has not saved, only what belongs to
+// the lamps (names, levels, colours, addresses) is written, onto the saved
+// map. Turning a brightness dial must not commit a half-built pad map that
+// Cancel is still meant to throw away.
+func (a *App) saveSlots() {
+	a.saveMu.Lock()
+	defer a.saveMu.Unlock()
+	a.mu.Lock()
+	dirty := a.mapDirty
+	f := config.SlotFile{Configured: a.configured, Slots: append([]config.SlotBinding(nil), a.slots...)}
+	a.mu.Unlock()
+	if dirty {
+		live := map[string]config.SlotBinding{}
+		for _, s := range f.Slots {
+			if id := govee.NormalizeID(s.DeviceID); id != "" {
+				live[id] = s
+			}
+		}
+		f = config.LoadSlotFile()
+		if !f.Configured {
+			return // no saved map yet; the first save will carry all of it
+		}
+		for i, s := range f.Slots {
+			if l, ok := live[govee.NormalizeID(s.DeviceID)]; ok {
+				l.Slot, l.DeviceID = s.Slot, s.DeviceID
+				f.Slots[i] = l
+			}
+		}
+	}
+	if err := config.SaveSlotFile(f); err != nil {
+		log.Printf("persist pad map: %v", err)
 	}
 }
 

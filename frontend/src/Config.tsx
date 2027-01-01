@@ -138,7 +138,8 @@ export function Config({ state, onState }: Props) {
     setSaving(true)
     setErr('')
     try {
-      if (tab === 'account' && apiKey.trim()) {
+      // Whatever tab is showing: leaving drops the field, and the key with it.
+      if (apiKey.trim()) {
         await SetConfigAPIKey(apiKey.trim())
         setApiKey('')
       }

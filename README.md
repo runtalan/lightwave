@@ -32,6 +32,7 @@ The cloud is used for exactly one thing: reading your light *names* during setup
 | **1–9** | Toggle that light on or off |
 | **0** | Toggle every light — all off, or all back on |
 | **Slider / dial** | Dim every lit light together, smoothly |
+| **Front level / front warmth** | Shown while a monitor light bar (H2800) is on: the brightness and white temperature of its front light alone |
 | **+** | Cycle color palettes |
 | **−** | Switch between single-color and gradient scenes |
 | **\*** | Toggle between LightWave palettes and Warmness mode |
@@ -42,9 +43,9 @@ Lights that are on glow on screen, so the window is a live map of the room. If y
 
 ### Color palettes
 
-Thirteen built-in palettes, in two groups.
+Nineteen built-in palettes, in two groups.
 
-**Vivid** — for when the lights are part of the room's character: Warm Whites, Soft Ambers, Deep Oranges, Reds, Purples, Ocean, Fall Leaves, Sunset.
+**Vivid** — for when the lights are part of the room's character: Warm Whites, Soft Ambers, Deep Oranges, Reds, Purples, Ocean, Fall Leaves, Sunset, Campfire, Embers, Golden Hour, Last Light, Seventies, Desert Dusk.
 
 **Peaceful** — quiet light to live under rather than look at: Sage, Lavender Mist, Candlelight, Morning Haze, Blush.
 
@@ -233,7 +234,7 @@ Lightwave ships an Elgato Stream Deck plugin, so your lights live on the deck al
 | **Brightness** | A read-only readout of the current level on a key. On **Stream Deck +**, turn the dial to brighten or dim every light by the same amount from where each one is, so a light set brighter or dimmer than the rest keeps that difference. Tap or push the dial to step through each light that's on and turn just that one; a tap past the last light goes back to **All**. The app's slider and the MIDI fader are absolute: they put every light at the slider's level (100% is 100% on every light) |
 | **Palette** | Step to the next or previous palette — or warmer/cooler in Warmness mode. Each key shows where you'll land. A key can also jump straight to one palette. On **Stream Deck +** the dial turns through palettes or temperatures, the touch strip shows the current one, and pushing it switches mode |
 | **Color Mode** | Switch between **Warmness** (one adjustable white), **Palette** (a gradient across your lights) and **Solid Color** (one shared color). The key shows the current mode, its colors, and which mode a press moves to. Works as a key or a **Stream Deck +** dial |
-| **Monitor Bar** | A **Stream Deck +** dial for a monitor light bar (H2800). Push it to step through **Temperature** (the front light's warmth), **Brightness** (the bar's share of the main slider) and **Scene**; turn to adjust whichever is showing. The Scene page plays Govee's effects for the bar (Cyber, Colorful, Esports, Flow and the rest) on its back light. Turn past the last scene, or back before the first, and the bar follows the room's colors again |
+| **Monitor Bar** | A **Stream Deck +** dial for a monitor light bar (H2800). Push it to step through **Temperature** (the front light's warmth), **Brightness** (the bar's own level) and **Scene**; turn to adjust whichever is showing. The Scene page plays Govee's effects for the bar (Cyber, Colorful, Esports, Flow and the rest) on its back light. Turn past the last scene, or back before the first, and the bar follows the room's colors again |
 | **Color Fade** | Start or stop the slow fade — the key says which it will do. Starting it from Warmness mode returns to your palette first |
 | **Pattern** | Switch between one shared color and a gradient across your lights — the key says which it will do |
 | **Tapo Plug** | Switch a TP-Link Tapo smart plug (P110, P115) on or off. The key shows the plug's name and, while it's on, how many watts it is drawing right now. Works without Lightwave running — see [Tapo plugs](#tapo-plugs) |

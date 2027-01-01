@@ -3,6 +3,7 @@ package govee
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -147,8 +148,15 @@ func (u *UDP) readLoop() {
 	buf := make([]byte, 4096)
 	for {
 		n, addr, err := u.listen.ReadFromUDP(buf)
-		if err != nil {
+		if errors.Is(err, net.ErrClosed) {
 			return
+		}
+		if err != nil {
+			// A network going away can fail one read. Giving up here would
+			// leave every lamp's state frozen until Lightwave restarts.
+			log.Printf("govee: lan read: %v", err)
+			time.Sleep(time.Second)
+			continue
 		}
 		src := ""
 		if addr != nil {
@@ -344,6 +352,10 @@ func SendBrightness(ip string, percent int) error {
 	if percent > 100 {
 		percent = 100
 	}
+	// Where the next ramp starts. Kept here, not by the ramp alone, so a level
+	// set by a paint or by lighting a pad counts: a ramp from an older, brighter
+	// level would flash the lamp on its way.
+	lastBright.Store(ip, percent)
 	if IsBLE(ip) {
 		if IsClassicBulb(ModelOf(ip)) {
 			return bleSend(ip, blePacketBrightness255(percent))
@@ -417,9 +429,6 @@ func ApplyPoolBrightnessMap(targets map[string]int, turnOn bool) {
 		if i < maxSteps {
 			time.Sleep(20 * time.Millisecond)
 		}
-	}
-	for _, r := range ramps {
-		lastBright.Store(r.ip, r.to)
 	}
 }
 

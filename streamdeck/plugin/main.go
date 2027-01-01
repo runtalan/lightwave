@@ -646,8 +646,8 @@ func (p *plugin) rotateMonitor(ev sd.Event, inst *instance) {
 // when no bound lamp has a front light; an empty cmd means nothing to do.
 //
 // Clockwise is warmer, as on the palette dial, brighter, or the next scene.
-// Brightness is the bar's trim: its share of the main slider, so the bar moves
-// alone and the slider still carries it with the rest of the room. Temperature
+// Brightness is the bar's own level, as on the Light Brightness dial, so it
+// moves alone and can sit above or below the rest of the room. Temperature
 // is the bar's own, in Warmness mode too, so the room's warmth stays put. Scenes play on the back light; Lightwave holds the list and
 // wraps it, with the room's own colours between the last scene and the first.
 func monitorCmd(st lw.State, knob string, ticks int) (cmd string, ok bool) {
@@ -662,11 +662,7 @@ func monitorCmd(st lw.State, knob string, ticks int) (cmd string, ok bool) {
 	case knob == knobScene:
 		return "BAR_SCENE " + strconv.Itoa(ticks), true
 	case knob == knobBrightness:
-		trim := pad.Trim
-		if trim < 1 || trim > 100 {
-			trim = 100
-		}
-		return "TRIM " + strconv.Itoa(pad.Number) + " " + strconv.Itoa(clampInt(trim+ticks*2, 1, 100)), true
+		return lightLevelCmd(st, pad, ticks)
 	}
 	return "FRONT_WARMTH " + strconv.Itoa(st.FrontWarmth-ticks*100), true
 }
@@ -1110,13 +1106,10 @@ func (p *plugin) renderMonitor(inst *instance, st lw.State) {
 			strip, err = render.SwatchStrip(swatches(st.Swatches))
 		}
 	case knobBrightness:
-		trim := pad.Trim
-		if trim < 1 || trim > 100 {
-			trim = 100
-		}
+		level := lightLevel(st, pad)
 		fb["title"] = name + " · Brightness"
-		fb["value"] = strconv.Itoa(trim) + "% of main"
-		strip, err = render.LevelStrip(trim)
+		fb["value"] = strconv.Itoa(level) + "%"
+		strip, err = render.LevelStrip(level)
 	default:
 		k := clampInt(st.FrontWarmth, render.MinFrontKelvin, render.MaxFrontKelvin)
 		warm := (render.MaxFrontKelvin - k) * 100 / (render.MaxFrontKelvin - render.MinFrontKelvin)

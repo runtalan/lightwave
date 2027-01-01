@@ -117,9 +117,10 @@ type HUDState struct {
 	WarmMode     bool       `json:"warmMode"`
 	Warmness     int        `json:"warmness"`
 	// FrontLight is true while a pooled lamp has a front light of its own,
-	// which is when FrontWarmth has something to drive.
+	// which is when FrontWarmth and FrontLevel have something to drive.
 	FrontLight    bool   `json:"frontLight"`
 	FrontWarmth   int    `json:"frontWarmth"`
+	FrontLevel    int    `json:"frontLevel"`
 	MIDIConnected bool   `json:"midiConnected"`
 	MIDIPort      string `json:"midiPort"`
 	MIDIListening bool   `json:"midiListening"`
@@ -219,6 +220,7 @@ type App struct {
 	sizedMode int // 0 never sized, 1 HUD, 2 config
 
 	ipcSrv       atomic.Pointer[ipc.Server]
+	emitMu       sync.Mutex // orders emitState's pushes; taken before mu
 	lastRemoteMu sync.Mutex
 	lastRemote   string
 	udp          *govee.UDP
@@ -237,11 +239,22 @@ type App struct {
 	stop          chan struct{}
 	brightKick    chan struct{}
 	pendingBright atomic.Int32
-	emitPending   atomic.Uint32
+	// paintMu serialises lamp paints. A fast spin of a palette dial starts a
+	// paint per detent, and Bluetooth lamps queue what they are sent, so
+	// overlapping paints interleave and the last colour a lamp ends on can be
+	// an earlier palette's. paintSeq numbers whole-room paints so a paint
+	// that a newer one has overtaken can be skipped, and paintOn carries a
+	// skipped paint's turn-on forward to the one that runs.
+	paintMu     sync.Mutex
+	paintSeq    atomic.Uint64
+	paintOn     atomic.Bool
+	emitPending atomic.Uint32
 	// midiLastCC is the last fader reading applied, packed as
 	// 1<<16 | cc<<8 | value (0 = none yet). Repeats of it are dropped.
 	midiLastCC     atomic.Uint32
 	lastSentBright int
+	// reported is the level each lamp last answered a status poll with.
+	reported map[string]int
 	// trimDirty holds the IPs of lamps whose trim changed since the last
 	// brightnessPump cycle. While the slider is parked the pump resends to
 	// those lamps alone, so trimming one pad leaves the rest of the room be.
@@ -260,6 +273,9 @@ type App struct {
 	// frontWarmth is the Kelvin of front lights (govee.HasFrontLight), kept
 	// apart from warmness so it holds through palette and solid modes.
 	frontWarmth int
+	// frontLevel is how bright front lights are, 1 to 100 percent beside the
+	// lamp's own brightness, or 0 while it was never set.
+	frontLevel int
 	// barScene names the Govee scene playing on front-light lamps' colour
 	// LEDs, or is empty while they follow the room like every other lamp.
 	// barSceneGen debounces a dial spinning through scenes; sceneLib caches
@@ -270,8 +286,11 @@ type App struct {
 	// holds back the settings write until a drag rests.
 	warmPace  pacer
 	frontPace pacer
+	levelPace pacer // the front light's level
 	saveTimer *time.Timer
-	// While a scene plays, front-light writes are throttled (frontSentAt,
+	// saveMu orders writes of the settings and the pad map. Taken before mu.
+	saveMu sync.Mutex
+	// While a scene plays, front-light warmth is throttled (frontSentAt,
 	// frontPending) and frontSceneTimer starts the scene again once the dial
 	// rests.
 	frontSentAt     time.Time
@@ -314,6 +333,7 @@ func NewApp(forceSetup, startHidden bool) *App {
 		warmMode:     settings.WarmMode,
 		warmness:     settings.Warmness,
 		frontWarmth:  settings.FrontWarmth,
+		frontLevel:   settings.FrontLevel,
 		barScene:     settings.BarScene,
 		lastColor:    map[string]color.RGBK{},
 	}
@@ -397,6 +417,7 @@ func (a *App) startup(ctx context.Context) {
 
 	a.ble.StartTransport()
 	a.ble.OnAdapter(func() { a.scheduleStateEmit() })
+	a.ble.OnReady(a.repaintReconnected)
 	if err := a.ble.Start(func(d govee.Device) {
 		a.mergeBLE(d)
 		a.scheduleStateEmit()
@@ -749,15 +770,9 @@ func (a *App) mergeLAN(d govee.Device) {
 func (a *App) mergeBLE(d govee.Device) {
 	a.mu.Lock()
 	changed := a.mergeBLELocked(d)
-	var snap config.SlotFile
-	if changed {
-		snap = config.SlotFile{Configured: a.configured, Slots: append([]config.SlotBinding(nil), a.slots...)}
-	}
 	a.mu.Unlock()
 	if changed {
-		if err := config.SaveSlotFile(snap); err != nil {
-			log.Printf("govee ble: persist remapped pad: %v", err)
-		}
+		a.saveSlots()
 	}
 }
 
@@ -870,15 +885,9 @@ func (a *App) foldBLE() {
 			changed = true
 		}
 	}
-	var snap config.SlotFile
-	if changed {
-		snap = config.SlotFile{Configured: a.configured, Slots: append([]config.SlotBinding(nil), a.slots...)}
-	}
 	a.mu.Unlock()
 	if changed {
-		if err := config.SaveSlotFile(snap); err != nil {
-			log.Printf("govee ble: persist remapped pad: %v", err)
-		}
+		a.saveSlots()
 	}
 	a.scheduleStateEmit()
 }
@@ -1031,12 +1040,13 @@ func (a *App) applyDeviceStatus(st govee.DevStatus) {
 	}()
 	a.mu.Lock()
 	changed := false
-	trim := 100
+	// trim is the pad's whose lamp answered, or 0 when there is none to go by:
+	// the lamp is on no pad, or the reply may predate a command just sent.
+	trim := 0
 	for i, s := range a.slots {
-		if strings.TrimSpace(s.IP) != st.IP {
+		if s.DeviceID == "" || strings.TrimSpace(s.IP) != st.IP {
 			continue
 		}
-		trim = s.EffectiveTrim()
 		n := i + 1
 		if a.pool == nil {
 			a.pool = map[int]bool{}
@@ -1045,6 +1055,7 @@ func (a *App) applyDeviceStatus(st govee.DevStatus) {
 		if t, ok := a.slotTouched[n]; ok && time.Since(t) < commandSettle {
 			continue
 		}
+		trim = s.EffectiveTrim()
 		if st.On != a.pool[n] {
 			if st.On {
 				a.pool[n] = true
@@ -1056,9 +1067,16 @@ func (a *App) applyDeviceStatus(st govee.DevStatus) {
 	}
 	// Mirror the device's own brightness only while the user is not driving
 	// the slider, so polling never fights an in-progress adjustment.
-	if st.On && st.Brightness > 0 && time.Since(a.lastBrightTouch) > brightSyncGuard {
-		reported := sliderFromReported(normalizeReportedBrightness(st.Brightness), a.brightness, trim)
-		if a.brightness != reported {
+	if trim > 0 && st.On && st.Brightness > 0 && time.Since(a.lastBrightTouch) > brightSyncGuard {
+		if a.reported == nil {
+			a.reported = map[string]int{}
+		}
+		a.reported[st.IP] = normalizeReportedBrightness(st.Brightness)
+		reported := sliderFromReported(a.reported[st.IP], a.brightness, trim)
+		// The slider is the room's, so it goes where most lamps are. One lamp
+		// dimmed from the Govee app must not drag it along, and two that
+		// disagree would otherwise swing it back and forth on every poll.
+		if a.brightness != reported && a.lampsAtLocked(reported) > a.lampsAtLocked(a.brightness) {
 			a.brightness = reported
 			a.pendingBright.Store(int32(reported))
 			changed = true
@@ -1068,6 +1086,19 @@ func (a *App) applyDeviceStatus(st govee.DevStatus) {
 	if changed {
 		a.scheduleStateEmit()
 	}
+}
+
+// lampsAtLocked counts the lit lamps whose last reported level is what the
+// slider at this position gives them. Caller holds a.mu.
+func (a *App) lampsAtLocked(slider int) int {
+	n := 0
+	for _, d := range a.poolDestsLocked() {
+		level, ok := a.reported[d.IP]
+		if ok && sliderFromReported(level, slider, d.Trim) == slider {
+			n++
+		}
+	}
+	return n
 }
 
 // ToggleDance starts or stops the slow colour fade across every pooled lamp.
@@ -1129,9 +1160,13 @@ func (a *App) Dancing() bool {
 }
 
 func (a *App) danceLoop(gen int) {
+	painting := false // holding paintMu
 	defer func() {
 		if r := recover(); r != nil {
 			log.Printf("dance loop recovered: %v", r)
+			if painting {
+				a.paintMu.Unlock()
+			}
 		}
 	}()
 	t := time.NewTicker(danceStep)
@@ -1170,11 +1205,16 @@ func (a *App) danceLoop(gen int) {
 			time.Sleep(danceProbeWait)
 		}
 
+		// Held until this tick's last write, so a lamp switched off meanwhile is
+		// switched off after it; see turnOff.
+		a.paintMu.Lock()
+		painting = true
 		a.mu.Lock()
 		// A newer generation means the animation was restarted or stopped;
 		// this goroutine must retire rather than fight the current one.
 		if !a.dancing || a.danceGen != gen {
 			a.mu.Unlock()
+			a.paintMu.Unlock()
 			return
 		}
 		pal := a.engine.Palette()
@@ -1201,9 +1241,6 @@ func (a *App) danceLoop(gen int) {
 			phase += elapsed.Seconds() / period.Seconds()
 		}
 
-		if len(dests) == 0 {
-			continue
-		}
 		for i, d := range dests {
 			if hold && govee.HasFrontLight(d.Model) {
 				continue
@@ -1219,7 +1256,10 @@ func (a *App) danceLoop(gen int) {
 			}
 			c := pal.Walk(offset, phase)
 			_ = govee.SendColor(d.IP, c.R, c.G, c.B, 0)
+			a.reassertFrontLevel(d)
 		}
+		painting = false
+		a.paintMu.Unlock()
 	}
 }
 
@@ -1385,6 +1425,7 @@ func (a *App) snapshotLocked() HUDState {
 		Warmness:        a.warmness,
 		FrontLight:      a.frontLightPooledLocked(),
 		FrontWarmth:     clampFrontWarmth(a.frontWarmth),
+		FrontLevel:      shownFrontLevel(a.frontLevel),
 		Dancing:         a.dancing,
 		Gradient:        a.gradient,
 		MIDIConnected:   ok,
@@ -1492,6 +1533,10 @@ func (a *App) emit(name string, data ...interface{}) {
 }
 
 func (a *App) emitState() {
+	// One at a time, snapshot included: two pushes racing could otherwise
+	// arrive the wrong way round and leave a screen on the older state.
+	a.emitMu.Lock()
+	defer a.emitMu.Unlock()
 	st := a.snapshot()
 	a.emit("state", st)
 	// External controllers (the Stream Deck plugin) subscribe over the IPC
@@ -1650,7 +1695,7 @@ func (a *App) ToggleSlot(n int) error {
 	} else if !active && ip != "" {
 		// Un-igniting a pad must actually extinguish the lamp; dropping it from
 		// the pool only stops future slider updates reaching it.
-		_ = sendTurn(ip, false)
+		a.turnOff(ip)
 	} else if ip == "" {
 		log.Printf("pad %d %s has no address — cannot send power", n, label)
 	}
@@ -1739,6 +1784,18 @@ func (a *App) AllOn() HUDState {
 	return a.snapshot()
 }
 
+// turnOff switches lamps off once any paint under way has finished. A colour
+// write powers a lamp on, so a paint still part-way through its ramp would
+// light a lamp straight back up. The caller has already taken the lamps out of
+// the pool, so a paint that starts later leaves them alone.
+func (a *App) turnOff(ips ...string) {
+	a.paintMu.Lock()
+	defer a.paintMu.Unlock()
+	for _, ip := range ips {
+		_ = sendTurn(ip, false)
+	}
+}
+
 func (a *App) AllOff() HUDState {
 	defer func() {
 		if r := recover(); r != nil {
@@ -1766,9 +1823,7 @@ func (a *App) AllOff() HUDState {
 	a.lastSentBright = 0
 	a.mu.Unlock()
 
-	for _, ip := range ips {
-		_ = sendTurn(ip, false)
-	}
+	a.turnOff(ips...)
 	a.emitState()
 	a.emit("pool:alloff")
 	return a.snapshot()
@@ -1905,24 +1960,35 @@ func (a *App) applyBrightness(percent int) {
 		if a.slots[i].Trim != 0 {
 			a.slots[i].Trim = 0
 			cleared = true
+			// The pump skips lamps when the slider lands where it already was;
+			// this one still has to come back to it.
+			a.markTrimLocked(i + 1)
 		}
 	}
-	var snapshot config.SlotFile
-	if cleared {
-		snapshot = config.SlotFile{Configured: a.configured, Slots: append([]config.SlotBinding(nil), a.slots...)}
-	}
+	// Under the lock, with brightness: the pump copies one onto the other.
+	a.pendingBright.Store(int32(percent))
 	a.mu.Unlock()
 	if cleared {
-		if err := config.SaveSlotFile(snapshot); err != nil {
-			log.Printf("brightness: save failed: %v", err)
-		}
+		a.saveSlots()
 	}
-	a.pendingBright.Store(int32(percent))
 	select {
 	case a.brightKick <- struct{}{}:
 	default:
 	}
 	a.scheduleStateEmit()
+}
+
+// markTrimLocked has the pump send pad n's lamp its level even when the slider
+// has not moved. Caller holds a.mu.
+func (a *App) markTrimLocked(n int) {
+	ip, _, _ := a.slotLinkLocked(n)
+	if ip == "" {
+		return
+	}
+	if a.trimDirty == nil {
+		a.trimDirty = map[string]bool{}
+	}
+	a.trimDirty[ip] = true
 }
 
 func (a *App) brightnessPump() {
@@ -1953,9 +2019,9 @@ func (a *App) brightnessPump() {
 					log.Printf("brightness apply recovered: %v", r)
 				}
 			}()
+			a.mu.Lock()
 			ui := clampBrightness(int(a.pendingBright.Load()))
 			wire := ignitedBrightness(ui)
-			a.mu.Lock()
 			a.brightness = ui
 			// Slider / MIDI CC counts as activity here (after coalesce), never
 			// from the CoreMIDI callback, and never as a show/hide.
@@ -2030,14 +2096,64 @@ func (a *App) paintScene(turnOn bool) {
 	a.paintSceneOnly(turnOn, nil)
 }
 
+// beginPaint takes the paint lock. For a whole-room paint it reports false
+// when a newer whole-room paint has been asked for since, which will paint the
+// state as it now stands, and otherwise folds in any turn-on it skipped. The
+// caller defers a.paintMu.Unlock() when ok.
+func (a *App) beginPaint(turnOn, whole bool) (bool, bool) {
+	var seq uint64
+	if whole {
+		seq = a.paintSeq.Add(1)
+		if turnOn {
+			a.paintOn.Store(true)
+		}
+	}
+	a.paintMu.Lock()
+	if whole {
+		if a.paintSeq.Load() != seq {
+			a.paintMu.Unlock()
+			return turnOn, false
+		}
+		if a.paintOn.Swap(false) {
+			turnOn = true
+		}
+	}
+	return turnOn, true
+}
+
+// repaintReconnected gives a Bluetooth lamp the room's colour again when its
+// link comes back: whatever was sent while it was out of reach was dropped, so
+// a lamp that dropped and rejoined would otherwise keep its old colour.
+func (a *App) repaintReconnected(addr string) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("ble repaint recovered: %v", r)
+		}
+	}()
+	// Let the worker finish its handshake and the first keep-alive.
+	time.Sleep(700 * time.Millisecond)
+	a.mu.Lock()
+	dancing := a.dancing
+	a.mu.Unlock()
+	if dancing {
+		return // the fade repaints every lamp on its next step
+	}
+	a.paintSceneOnly(false, func(d lampDest) bool { return strings.EqualFold(d.IP, addr) })
+}
+
 // paintSceneOnly is paintScene narrowed to the lamps only accepts, each still
 // taking the swatch its place in the pool gives it. nil paints every lamp.
 func (a *App) paintSceneOnly(turnOn bool, only func(lampDest) bool) {
+	turnOn, ok := a.beginPaint(turnOn, only == nil)
+	if !ok {
+		return
+	}
+	defer a.paintMu.Unlock()
 	a.mu.Lock()
 	warm := a.warmMode
 	a.mu.Unlock()
 	if warm {
-		a.paintWarmnessOnly(turnOn, only)
+		a.paintWarmnessBody(turnOn, only)
 		return
 	}
 	a.mu.Lock()
@@ -2087,6 +2203,7 @@ func (a *App) paintSceneOnly(turnOn bool, only func(lampDest) bool) {
 			level = ignitedBrightness(brightness * d.Trim / 100)
 		}
 		_ = govee.SendBrightness(d.IP, level)
+		a.reassertFrontLevel(d)
 	}
 
 	const steps = 4
@@ -2211,9 +2328,7 @@ func (a *App) ToggleGradient() HUDState {
 	s.Gradient = on
 	a.settings = s
 	a.mu.Unlock()
-	if err := config.SaveSettings(s); err != nil {
-		log.Printf("persist gradient: %v", err)
-	}
+	a.saveSettingsNow()
 
 	// While dancing, the animation loop owns the colours and will pick the new
 	// style up on its next tick; repainting here would only fight it.
@@ -2244,9 +2359,7 @@ func (a *App) CycleColor(direction int) HUDState {
 		s.Warmness = a.warmness
 		a.settings = s
 		a.mu.Unlock()
-		if err := config.SaveSettings(s); err != nil {
-			log.Printf("persist warmness: %v", err)
-		}
+		a.saveSettingsNow()
 		a.paintWarmness(true)
 		a.emitState()
 		return a.snapshot()
@@ -2276,9 +2389,7 @@ func (a *App) ToggleWarmMode() HUDState {
 	a.settings = s
 	warm := a.warmMode
 	a.mu.Unlock()
-	if err := config.SaveSettings(s); err != nil {
-		log.Printf("persist warmth mode: %v", err)
-	}
+	a.saveSettingsNow()
 	if warm {
 		a.paintWarmness(true)
 	} else {
@@ -2352,9 +2463,7 @@ func (a *App) SetColorMode(mode string) HUDState {
 	s.WarmMode, s.Gradient, s.Warmness = warm, grad, a.warmness
 	a.settings = s
 	a.mu.Unlock()
-	if err := config.SaveSettings(s); err != nil {
-		log.Printf("persist colour mode: %v", err)
-	}
+	a.saveSettingsNow()
 	// While dancing, the animation loop owns the colours and picks the new
 	// pattern up on its next tick.
 	if leftWarm {
@@ -2401,18 +2510,77 @@ func (a *App) SetFrontWarmth(kelvin int) HUDState {
 		// The front light follows the dial as it turns; the scene, a burst of
 		// frames, is started again once, after the dial rests.
 		a.sendFrontWarmthThrottled()
-		a.mu.Lock()
-		if a.frontSceneTimer == nil {
-			a.frontSceneTimer = time.AfterFunc(barSceneSettle, func() { a.applyBarScene(false) })
-		} else {
-			a.frontSceneTimer.Reset(barSceneSettle)
-		}
-		a.mu.Unlock()
+		a.restartSceneAtRest()
 	} else {
 		a.frontPace.kick(frontWarmthEvery, a.paintFrontWarmth)
 	}
 	a.emitState()
 	return a.snapshot()
+}
+
+// restartSceneAtRest starts the bar's scene again once the front light's
+// controls have been still for barSceneSettle.
+func (a *App) restartSceneAtRest() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.frontSceneTimer == nil {
+		a.frontSceneTimer = time.AfterFunc(barSceneSettle, func() { a.applyBarScene(false) })
+		return
+	}
+	a.frontSceneTimer.Reset(barSceneSettle)
+}
+
+// SetFrontLevel sets how bright front lights are, 1 to 100 percent, without
+// touching the rest of the lamp. The main slider still dims the whole lamp.
+func (a *App) SetFrontLevel(percent int) HUDState {
+	a.recordUserActivity()
+	a.mu.Lock()
+	a.frontLevel = max(1, min(100, percent))
+	a.settings.FrontLevel = a.frontLevel
+	_, scene := a.barSceneLocked()
+	a.mu.Unlock()
+	a.saveSettingsSoon()
+	a.levelPace.kick(frontWarmthEvery, a.sendFrontLevel)
+	if scene {
+		// The write ends a scene on the back light, as a Kelvin write does.
+		a.restartSceneAtRest()
+	}
+	a.emitState()
+	return a.snapshot()
+}
+
+// sendFrontLevel writes the front light's level to every pooled lamp.
+func (a *App) sendFrontLevel() {
+	a.mu.Lock()
+	dests := a.poolDestsLocked()
+	a.mu.Unlock()
+	for _, d := range dests {
+		a.reassertFrontLevel(d)
+	}
+}
+
+// reassertFrontLevel writes the front light's level to d. A whole-lamp colour
+// or Kelvin write reaches the front light too, so every paint follows with
+// this. It does nothing on a lamp without a front light, or before a level has
+// been chosen.
+func (a *App) reassertFrontLevel(d lampDest) {
+	if !govee.HasFrontLight(d.Model) {
+		return
+	}
+	a.mu.Lock()
+	level := a.frontLevel
+	a.mu.Unlock()
+	if level > 0 {
+		_ = govee.SendFrontLevel(d.IP, level)
+	}
+}
+
+// shownFrontLevel is the level a control shows: full until one is chosen.
+func shownFrontLevel(level int) int {
+	if level < 1 || level > 100 {
+		return 100
+	}
+	return level
 }
 
 // paintFrontWarmth brings the front lights to frontWarmth outside a scene.
@@ -2484,6 +2652,7 @@ func (a *App) sendFrontWarmth() {
 	for _, d := range dests {
 		if govee.HasFrontLight(d.Model) {
 			_ = govee.SendFrontWarmth(d.IP, k)
+			a.reassertFrontLevel(d)
 		}
 	}
 }
@@ -2555,6 +2724,16 @@ func (a *App) paintWarmness(turnOn bool) {
 // Lamps with a front light take frontWarmth rather than the main warmth: the
 // monitor bar keeps its own temperature, set from its own dial.
 func (a *App) paintWarmnessOnly(turnOn bool, only func(lampDest) bool) {
+	turnOn, ok := a.beginPaint(turnOn, only == nil)
+	if !ok {
+		return
+	}
+	defer a.paintMu.Unlock()
+	a.paintWarmnessBody(turnOn, only)
+}
+
+// paintWarmnessBody is paintWarmnessOnly with the paint lock already held.
+func (a *App) paintWarmnessBody(turnOn bool, only func(lampDest) bool) {
 	a.mu.Lock()
 	dests := a.poolDestsLocked()
 	room := warmRGB(a.warmness)
@@ -2589,6 +2768,7 @@ func (a *App) paintWarmnessOnly(turnOn bool, only func(lampDest) bool) {
 			level = ignitedBrightness(brightness * d.Trim / 100)
 		}
 		_ = govee.SendBrightness(d.IP, level)
+		a.reassertFrontLevel(d)
 	}
 }
 
@@ -2817,6 +2997,7 @@ func (a *App) FillRemaining() HUDState {
 		a.slots[i].Name = d.Name
 		a.slots[i].Model = d.Model
 		a.slots[i].IP = d.IP
+		a.mapDirty = true
 	}
 	a.mu.Unlock()
 	a.emitState()
@@ -2831,8 +3012,8 @@ func (a *App) RenameSlot(slot int, name string) (HUDState, error) {
 		return a.snapshot(), fmt.Errorf("slot must be 1-9")
 	}
 	name = strings.TrimSpace(name)
-	if len(name) > 40 {
-		name = name[:40]
+	if r := []rune(name); len(r) > 40 {
+		name = string(r[:40])
 	}
 	a.mu.Lock()
 	if slot > len(a.slots) || a.slots[slot-1].DeviceID == "" {
@@ -2841,12 +3022,9 @@ func (a *App) RenameSlot(slot int, name string) (HUDState, error) {
 		return st, fmt.Errorf("pad %d has no light bound", slot)
 	}
 	a.slots[slot-1].Custom = name
-	snapshot := config.SlotFile{Configured: a.configured, Slots: append([]config.SlotBinding(nil), a.slots...)}
 	st := a.snapshotLocked()
 	a.mu.Unlock()
-	if err := config.SaveSlotFile(snapshot); err != nil {
-		log.Printf("rename: save failed: %v", err)
-	}
+	a.saveSlots()
 	a.emitState()
 	return st, nil
 }
@@ -2873,18 +3051,14 @@ func (a *App) SetSlotTrim(slot int, percent int) (HUDState, error) {
 		return st, fmt.Errorf("pad %d has no light bound", slot)
 	}
 	a.slots[slot-1].Trim = percent
-	if ip, _, _ := a.slotLinkLocked(slot); ip != "" {
-		if a.trimDirty == nil {
-			a.trimDirty = map[string]bool{}
-		}
-		a.trimDirty[ip] = true
-	}
-	snapshot := config.SlotFile{Configured: a.configured, Slots: append([]config.SlotBinding(nil), a.slots...)}
+	a.markTrimLocked(slot)
+	// A reply already on its way carries the lamp's old level. Read against the
+	// new trim it would stand for some other slider position, and the whole
+	// room would jump there.
+	a.lastBrightTouch = time.Now()
 	st := a.snapshotLocked()
 	a.mu.Unlock()
-	if err := config.SaveSlotFile(snapshot); err != nil {
-		log.Printf("trim: save failed: %v", err)
-	}
+	a.saveSlots()
 	select {
 	case a.brightKick <- struct{}{}:
 	default:
@@ -3020,6 +3194,8 @@ func (a *App) SaveMappings(slots []config.SlotBinding) error {
 		normalized.Slots[i] = s
 	}
 	a.mu.Unlock()
+	a.saveMu.Lock()
+	defer a.saveMu.Unlock()
 	if err := config.SaveSlotFile(normalized); err != nil {
 		return err
 	}
@@ -3050,6 +3226,8 @@ func (a *App) CommitMappings() error {
 // without emptying the active pool. Bound to ⌘S. On the HUD there is no form
 // to flush; this still snapshots the last scene so a relaunch comes back the same.
 func (a *App) PersistNow() error {
+	a.saveMu.Lock()
+	defer a.saveMu.Unlock()
 	a.mu.Lock()
 	snap := config.SlotFile{
 		Configured: true,
@@ -3063,6 +3241,9 @@ func (a *App) PersistNow() error {
 	if err := config.SaveSlotFile(snap); err != nil {
 		return err
 	}
+	a.mu.Lock()
+	a.mapDirty = false // the map just written is the one on screen
+	a.mu.Unlock()
 	return config.SaveSettings(s)
 }
 

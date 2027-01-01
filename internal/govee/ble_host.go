@@ -62,6 +62,7 @@ type BLE struct {
 	statusAsked map[string]time.Time
 	onAdapter   func()
 	onLink      func()
+	onReady     func(addr string)
 	found       map[string]Device
 	conns       map[string]*bleConn
 	rssi        map[string]int
@@ -109,6 +110,15 @@ func (b *BLE) Start(onDev func(Device)) error {
 func (b *BLE) OnAdapter(f func()) {
 	b.mu.Lock()
 	b.onAdapter = f
+	b.mu.Unlock()
+}
+
+// OnReady is called, off the radio's callback, each time a lamp's connection
+// comes up. Packets sent while a lamp is unreachable are dropped, so this is
+// the moment to send it what it missed.
+func (b *BLE) OnReady(f func(addr string)) {
+	b.mu.Lock()
+	b.onReady = f
 	b.mu.Unlock()
 }
 
@@ -241,7 +251,9 @@ func (b *BLE) Send(addr string, pkt []byte) error {
 		b.conns[uuid] = c
 		go b.worker(c)
 	}
-	b.mu.Unlock()
+	// Under the lock: Close closes the queue, and sending on it after that
+	// would take the whole app down. The send never blocks.
+	defer b.mu.Unlock()
 	select {
 	case c.queue <- append([]byte(nil), pkt...):
 	default:
@@ -266,6 +278,7 @@ func (b *BLE) worker(c *bleConn) {
 		}
 		if !ok {
 			log.Printf("govee ble: DROPPED %s pkt=% x", c.uuid, pkt)
+			b.compactQueue(c)
 			continue
 		}
 		if len(pkt) >= 3 && pkt[0] == 0x33 {
@@ -279,6 +292,68 @@ func (b *BLE) worker(c *bleConn) {
 		}
 	}
 	blePlatformCancel(c.uuid)
+}
+
+// compactQueue keeps only the newest of each kind of packet waiting for a lamp
+// that is out of reach. Each packet costs a whole failed connect, so a backlog
+// would hold the queue for many minutes, overflow it, and lose the newest
+// colour while old ones played out on the lamp once it was back.
+func (b *BLE) compactQueue(c *bleConn) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed {
+		return
+	}
+	var pkts [][]byte
+	for {
+		select {
+		case p := <-c.queue:
+			pkts = append(pkts, p)
+			continue
+		default:
+		}
+		break
+	}
+	for _, p := range latestPackets(pkts) {
+		c.queue <- p // never blocks: no more than were just taken out
+	}
+}
+
+// latestPackets drops every packet a later one replaces, keeping the order of
+// those left. Two packets are of a kind when they set the same thing: power,
+// brightness, or one colour mode, per zone mask for segment writes.
+func latestPackets(pkts [][]byte) [][]byte {
+	kind := func(p []byte) string {
+		if len(p) < 14 || p[0] == 0xA3 {
+			return string(p) // one frame of a longer transfer: never folded
+		}
+		n := 2
+		if p[1] == 0x05 {
+			n = 3 // the bytes after a whole-lamp mode are the colour
+			if p[2] == 0x15 {
+				n = 4
+			}
+		}
+		k := string(p[:n])
+		if n == 4 {
+			if p[3] == 0x02 {
+				return k + string(p[5:8])
+			}
+			return k + string(p[12:14])
+		}
+		return k
+	}
+	last := map[string]int{}
+	for i, p := range pkts {
+		last[kind(p)] = i
+	}
+	out := make([][]byte, 0, len(last))
+	for i, p := range pkts {
+		if last[kind(p)] == i {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // ensure asks the backend for a live connection and waits for it to report
@@ -371,13 +446,8 @@ func (b *BLE) keepAliveLoop() {
 			b.mu.Unlock()
 			return
 		}
-		conns := make([]*bleConn, 0, len(b.conns))
-		for _, c := range b.conns {
-			conns = append(conns, c)
-		}
-		b.mu.Unlock()
 		pkt := blePacketKeepAlive()
-		for _, c := range conns {
+		for _, c := range b.conns {
 			if !c.ready.Load() {
 				continue
 			}
@@ -386,6 +456,7 @@ func (b *BLE) keepAliveLoop() {
 			default:
 			}
 		}
+		b.mu.Unlock()
 	}
 }
 
@@ -600,8 +671,18 @@ func (b *BLE) RequestStatus(addr string) {
 
 func bleOnReady(id string) {
 	if c := bleLookup(id); c != nil {
-		c.ready.Store(true)
+		was := c.ready.Swap(true)
 		c.ping()
+		if !was {
+			if b := bleActive.Load(); b != nil {
+				b.mu.Lock()
+				f := b.onReady
+				b.mu.Unlock()
+				if f != nil {
+					go f(BLEPrefix + strings.ToUpper(id))
+				}
+			}
+		}
 	}
 }
 

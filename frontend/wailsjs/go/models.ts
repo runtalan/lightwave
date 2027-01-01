@@ -174,6 +174,7 @@ export namespace main {
 	    warmness: number;
 	    frontLight: boolean;
 	    frontWarmth: number;
+	    frontLevel: number;
 	    midiConnected: boolean;
 	    midiPort: string;
 	    midiListening: boolean;
@@ -213,6 +214,7 @@ export namespace main {
 	        this.warmness = source["warmness"];
 	        this.frontLight = source["frontLight"];
 	        this.frontWarmth = source["frontWarmth"];
+	        this.frontLevel = source["frontLevel"];
 	        this.midiConnected = source["midiConnected"];
 	        this.midiPort = source["midiPort"];
 	        this.midiListening = source["midiListening"];

@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { EndWindowDrag, HideWindow, PingActivity, PingMotion, Quit, SetBrightness, SetFrontWarmth, SetWarmness, StartWindowDrag } from '../wailsjs/go/main/App'
+import { EndWindowDrag, HideWindow, PingActivity, PingMotion, Quit, SetBrightness, SetFrontLevel, SetFrontWarmth, SetWarmness, StartWindowDrag } from '../wailsjs/go/main/App'
 
 declare global {
   interface Window {
@@ -131,6 +131,10 @@ export function BrightnessSlider({
           onPointerDown={(e) => e.stopPropagation()}
           onPointerUp={() => setLive(null)}
           onPointerCancel={() => setLive(null)}
+          // Arrow keys move the slider with no pointer to release. Without
+          // these it would hold that value and ignore every later change.
+          onKeyUp={() => setLive(null)}
+          onBlur={() => setLive(null)}
           onChange={(e) => push(Number(e.target.value))}
         />
       </div>
@@ -151,9 +155,28 @@ export function WarmnessSlider({ value }: { value: number }) {
         <input className="brightness-slider" type="range" min={2000} max={6500} step={100}
           value={shown} aria-label="Warmness" aria-valuetext={`${percent}% warm, ${shown} Kelvin`}
           onPointerDown={(e) => e.stopPropagation()} onPointerUp={() => setLive(null)} onPointerCancel={() => setLive(null)}
+          onKeyUp={() => setLive(null)} onBlur={() => setLive(null)}
           onChange={(e) => { const next = Number(e.target.value); setLive(next); void SetWarmness(next) }} />
       </div>
       <span className="meter-val">{percent}% · {shown}K</span>
+    </div>
+  )
+}
+
+export function FrontLevelSlider({ value }: { value: number }) {
+  const [live, setLive] = useState<number | null>(null)
+  const shown = live ?? Math.min(100, Math.max(1, Math.round(value)))
+  return (
+    <div className="meter no-drag" data-no-drag style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}>
+      <span className="meter-label">front level</span>
+      <div className="meter-track">
+        <input className="brightness-slider" type="range" min={1} max={100} step={1}
+          value={shown} aria-label="Front light brightness" aria-valuetext={`${shown}%`}
+          onPointerDown={(e) => e.stopPropagation()} onPointerUp={() => setLive(null)} onPointerCancel={() => setLive(null)}
+          onKeyUp={() => setLive(null)} onBlur={() => setLive(null)}
+          onChange={(e) => { const next = Number(e.target.value); setLive(next); void SetFrontLevel(next) }} />
+      </div>
+      <span className="meter-val">{shown}%</span>
     </div>
   )
 }
@@ -165,11 +188,12 @@ export function FrontWarmthSlider({ value }: { value: number }) {
   const percent = Math.round((6500 - shown) * 100 / 3800)
   return (
     <div className="meter warmness-meter no-drag" data-no-drag style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}>
-      <span className="meter-label">front</span>
+      <span className="meter-label">front warmth</span>
       <div className="meter-track">
         <input className="brightness-slider" type="range" min={2700} max={6500} step={100}
           value={shown} aria-label="Front light warmth" aria-valuetext={`${percent}% warm, ${shown} Kelvin`}
           onPointerDown={(e) => e.stopPropagation()} onPointerUp={() => setLive(null)} onPointerCancel={() => setLive(null)}
+          onKeyUp={() => setLive(null)} onBlur={() => setLive(null)}
           onChange={(e) => { const next = Number(e.target.value); setLive(next); void SetFrontWarmth(next) }} />
       </div>
       <span className="meter-val">{percent}% · {shown}K</span>

@@ -92,6 +92,8 @@ export function SetColorMode(arg1:string):Promise<main.HUDState>;
 
 export function SetConfigAPIKey(arg1:string):Promise<void>;
 
+export function SetFrontLevel(arg1:number):Promise<main.HUDState>;
+
 export function SetFrontWarmth(arg1:number):Promise<main.HUDState>;
 
 export function SetIPCServer(arg1:ipc.Server):Promise<void>;

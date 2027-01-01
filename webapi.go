@@ -93,6 +93,14 @@ func (a *App) webCall(method string, args []json.RawMessage) (any, error) {
 		a.SetFrontWarmth(n)
 		return a.webState(), nil
 
+	case "SetFrontLevel":
+		n, err := intArg(0)
+		if err != nil {
+			return nil, err
+		}
+		a.SetFrontLevel(n)
+		return a.webState(), nil
+
 	case "SetBrightness":
 		n, err := intArg(0)
 		if err != nil {
