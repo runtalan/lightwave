@@ -117,9 +117,10 @@ type HUDState struct {
 	WarmMode     bool       `json:"warmMode"`
 	Warmness     int        `json:"warmness"`
 	// FrontLight is true while a pooled lamp has a front light of its own,
-	// which is when FrontWarmth has something to drive.
+	// which is when FrontWarmth and FrontLevel have something to drive.
 	FrontLight    bool   `json:"frontLight"`
 	FrontWarmth   int    `json:"frontWarmth"`
+	FrontLevel    int    `json:"frontLevel"`
 	MIDIConnected bool   `json:"midiConnected"`
 	MIDIPort      string `json:"midiPort"`
 	MIDIListening bool   `json:"midiListening"`
@@ -243,10 +244,10 @@ type App struct {
 	// an earlier palette's. paintSeq numbers whole-room paints so a paint
 	// that a newer one has overtaken can be skipped, and paintOn carries a
 	// skipped paint's turn-on forward to the one that runs.
-	paintMu  sync.Mutex
-	paintSeq atomic.Uint64
-	paintOn  atomic.Bool
-	emitPending   atomic.Uint32
+	paintMu     sync.Mutex
+	paintSeq    atomic.Uint64
+	paintOn     atomic.Bool
+	emitPending atomic.Uint32
 	// midiLastCC is the last fader reading applied, packed as
 	// 1<<16 | cc<<8 | value (0 = none yet). Repeats of it are dropped.
 	midiLastCC     atomic.Uint32
@@ -269,6 +270,9 @@ type App struct {
 	// frontWarmth is the Kelvin of front lights (govee.HasFrontLight), kept
 	// apart from warmness so it holds through palette and solid modes.
 	frontWarmth int
+	// frontLevel is how bright front lights are, 1 to 100 percent beside the
+	// lamp's own brightness, or 0 while it was never set.
+	frontLevel int
 	// barScene names the Govee scene playing on front-light lamps' colour
 	// LEDs, or is empty while they follow the room like every other lamp.
 	// barSceneGen debounces a dial spinning through scenes; sceneLib caches
@@ -279,8 +283,9 @@ type App struct {
 	// holds back the settings write until a drag rests.
 	warmPace  pacer
 	frontPace pacer
+	levelPace pacer // the front light's level
 	saveTimer *time.Timer
-	// While a scene plays, front-light writes are throttled (frontSentAt,
+	// While a scene plays, front-light warmth is throttled (frontSentAt,
 	// frontPending) and frontSceneTimer starts the scene again once the dial
 	// rests.
 	frontSentAt     time.Time
@@ -323,6 +328,7 @@ func NewApp(forceSetup, startHidden bool) *App {
 		warmMode:     settings.WarmMode,
 		warmness:     settings.Warmness,
 		frontWarmth:  settings.FrontWarmth,
+		frontLevel:   settings.FrontLevel,
 		barScene:     settings.BarScene,
 		lastColor:    map[string]color.RGBK{},
 	}
@@ -1229,6 +1235,7 @@ func (a *App) danceLoop(gen int) {
 			}
 			c := pal.Walk(offset, phase)
 			_ = govee.SendColor(d.IP, c.R, c.G, c.B, 0)
+			a.reassertFrontLevel(d)
 		}
 	}
 }
@@ -1395,6 +1402,7 @@ func (a *App) snapshotLocked() HUDState {
 		Warmness:        a.warmness,
 		FrontLight:      a.frontLightPooledLocked(),
 		FrontWarmth:     clampFrontWarmth(a.frontWarmth),
+		FrontLevel:      shownFrontLevel(a.frontLevel),
 		Dancing:         a.dancing,
 		Gradient:        a.gradient,
 		MIDIConnected:   ok,
@@ -2147,6 +2155,7 @@ func (a *App) paintSceneOnly(turnOn bool, only func(lampDest) bool) {
 			level = ignitedBrightness(brightness * d.Trim / 100)
 		}
 		_ = govee.SendBrightness(d.IP, level)
+		a.reassertFrontLevel(d)
 	}
 
 	const steps = 4
@@ -2461,18 +2470,77 @@ func (a *App) SetFrontWarmth(kelvin int) HUDState {
 		// The front light follows the dial as it turns; the scene, a burst of
 		// frames, is started again once, after the dial rests.
 		a.sendFrontWarmthThrottled()
-		a.mu.Lock()
-		if a.frontSceneTimer == nil {
-			a.frontSceneTimer = time.AfterFunc(barSceneSettle, func() { a.applyBarScene(false) })
-		} else {
-			a.frontSceneTimer.Reset(barSceneSettle)
-		}
-		a.mu.Unlock()
+		a.restartSceneAtRest()
 	} else {
 		a.frontPace.kick(frontWarmthEvery, a.paintFrontWarmth)
 	}
 	a.emitState()
 	return a.snapshot()
+}
+
+// restartSceneAtRest starts the bar's scene again once the front light's
+// controls have been still for barSceneSettle.
+func (a *App) restartSceneAtRest() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.frontSceneTimer == nil {
+		a.frontSceneTimer = time.AfterFunc(barSceneSettle, func() { a.applyBarScene(false) })
+		return
+	}
+	a.frontSceneTimer.Reset(barSceneSettle)
+}
+
+// SetFrontLevel sets how bright front lights are, 1 to 100 percent, without
+// touching the rest of the lamp. The main slider still dims the whole lamp.
+func (a *App) SetFrontLevel(percent int) HUDState {
+	a.recordUserActivity()
+	a.mu.Lock()
+	a.frontLevel = max(1, min(100, percent))
+	a.settings.FrontLevel = a.frontLevel
+	_, scene := a.barSceneLocked()
+	a.mu.Unlock()
+	a.saveSettingsSoon()
+	a.levelPace.kick(frontWarmthEvery, a.sendFrontLevel)
+	if scene {
+		// The write ends a scene on the back light, as a Kelvin write does.
+		a.restartSceneAtRest()
+	}
+	a.emitState()
+	return a.snapshot()
+}
+
+// sendFrontLevel writes the front light's level to every pooled lamp.
+func (a *App) sendFrontLevel() {
+	a.mu.Lock()
+	dests := a.poolDestsLocked()
+	a.mu.Unlock()
+	for _, d := range dests {
+		a.reassertFrontLevel(d)
+	}
+}
+
+// reassertFrontLevel writes the front light's level to d. A whole-lamp colour
+// or Kelvin write reaches the front light too, so every paint follows with
+// this. It does nothing on a lamp without a front light, or before a level has
+// been chosen.
+func (a *App) reassertFrontLevel(d lampDest) {
+	if !govee.HasFrontLight(d.Model) {
+		return
+	}
+	a.mu.Lock()
+	level := a.frontLevel
+	a.mu.Unlock()
+	if level > 0 {
+		_ = govee.SendFrontLevel(d.IP, level)
+	}
+}
+
+// shownFrontLevel is the level a control shows: full until one is chosen.
+func shownFrontLevel(level int) int {
+	if level < 1 || level > 100 {
+		return 100
+	}
+	return level
 }
 
 // paintFrontWarmth brings the front lights to frontWarmth outside a scene.
@@ -2544,6 +2612,7 @@ func (a *App) sendFrontWarmth() {
 	for _, d := range dests {
 		if govee.HasFrontLight(d.Model) {
 			_ = govee.SendFrontWarmth(d.IP, k)
+			a.reassertFrontLevel(d)
 		}
 	}
 }
@@ -2659,6 +2728,7 @@ func (a *App) paintWarmnessBody(turnOn bool, only func(lampDest) bool) {
 			level = ignitedBrightness(brightness * d.Trim / 100)
 		}
 		_ = govee.SendBrightness(d.IP, level)
+		a.reassertFrontLevel(d)
 	}
 }
 

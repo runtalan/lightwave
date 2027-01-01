@@ -41,6 +41,8 @@ import (
 //	WARMNESS <kelvin>  -> set a white temperature from 2000 to 6500K
 //	FRONT_WARMTH <kelvin> -> set the front-light temperature, 2700 to 6500K,
 //	                      on lamps that have a front light
+//	FRONT_LEVEL <1-100> -> set how bright that front light is, in percent,
+//	                      leaving the lamp's other lights alone
 //	TRIM <1-9> <0-10000> -> one pad's share of the brightness slider, in
 //	                      percent; 0 clears it, above 100 runs brighter
 //	LEVEL <1-9> <1-100> -> set how bright one pad's lamp is now, as a share of
@@ -172,6 +174,14 @@ func (a *App) RemoteCommand(cmd string) string {
 			return "ERR front warmth needs a Kelvin value"
 		}
 		a.SetFrontWarmth(k)
+		return a.remoteState()
+
+	case "FRONT_LEVEL":
+		n, err := strconv.Atoi(arg)
+		if err != nil {
+			return "ERR front level needs a percent"
+		}
+		a.SetFrontLevel(n)
 		return a.remoteState()
 
 	case "TRIM":
@@ -311,6 +321,8 @@ type RemoteState struct {
 	Warmness   int         `json:"warmness"`
 	// FrontWarmth is the temperature of front lights; see RemotePad.Front.
 	FrontWarmth int `json:"frontWarmth"`
+	// FrontLevel is how bright front lights are, in percent.
+	FrontLevel int `json:"frontLevel"`
 	// BarScene is the Govee scene on front-light lamps' back light, "" while
 	// it follows the room, or "Back light off". BarSceneIndex is its place in
 	// BAR_SCENE's ring, 0 being the room and 1 the back light off, out of
@@ -383,6 +395,7 @@ func (a *App) remoteState() string {
 		WarmMode:        a.warmMode,
 		Warmness:        a.warmness,
 		FrontWarmth:     clampFrontWarmth(a.frontWarmth),
+		FrontLevel:      shownFrontLevel(a.frontLevel),
 		Mode:            a.colorModeLocked(),
 		BarScene:        a.barScene,
 		Swatches:        make([]RemoteColor, 0, len(pal.Colors)),

@@ -32,6 +32,7 @@ The cloud is used for exactly one thing: reading your light *names* during setup
 | **1–9** | Toggle that light on or off |
 | **0** | Toggle every light — all off, or all back on |
 | **Slider / dial** | Dim every lit light together, smoothly |
+| **Front level / front warmth** | Shown while a monitor light bar (H2800) is on: the brightness and white temperature of its front light alone |
 | **+** | Cycle color palettes |
 | **−** | Switch between single-color and gradient scenes |
 | **\*** | Toggle between LightWave palettes and Warmness mode |

@@ -321,6 +321,11 @@ func (a *App) applyBarScene(restore bool) {
 	// Kelvin write for the front light can bring it back.
 	off := ok && sc.Name == barBackOff
 	for _, d := range front {
+		if ok {
+			// Before the scene, which this would end. Painting the room's
+			// colours back sends it by itself.
+			a.reassertFrontLevel(d)
+		}
 		_ = govee.SendLightSource(d.IP, govee.SourceWallWash, !off)
 	}
 	if off {

@@ -259,6 +259,7 @@ func (a *App) paintOwn(d lampDest, turnOn bool) {
 	// Some controllers keep a level per colour mode; reassert it, as
 	// paintScene does.
 	_ = govee.SendBrightness(d.IP, level)
+	a.reassertFrontLevel(d)
 	a.mu.Lock()
 	if a.lastColor == nil {
 		a.lastColor = map[string]color.RGBK{}

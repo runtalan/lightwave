@@ -57,6 +57,7 @@ export type HUDState = {
   warmness: number
   frontLight: boolean
   frontWarmth: number
+  frontLevel: number
   midiConnected: boolean
   midiPort: string
   midiListening: boolean
@@ -174,6 +175,7 @@ export function emptyState(): HUDState {
     warmness: 3000,
     frontLight: false,
     frontWarmth: 4000,
+    frontLevel: 100,
     midiConnected: false,
     midiPort: '',
     midiListening: true,

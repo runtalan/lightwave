@@ -295,3 +295,80 @@ func TestBarBackOffDarkensOnlyTheBack(t *testing.T) {
 		t.Fatalf("Off is slot %d of the ring, want 1", got)
 	}
 }
+
+// The front light's level reaches the bar's front zone alone, follows every
+// repaint of the bar, and goes out before a scene, which it would end.
+func TestFrontLevel(t *testing.T) {
+	const bar, bulb = "192.0.2.99", "192.0.2.100"
+	// 33 05 15 02 28 00 00 01: 40% on zone 16, checksummed, as base64.
+	const level40 = "MwUVAigAAAEAAAAAAAAAAAAAAAg="
+	a := sceneApp(bar, bulb)
+	var mu sync.Mutex
+	sent := map[string][]string{}
+	govee.SetTestControlSink(func(ip, p string) {
+		mu.Lock()
+		sent[ip] = append(sent[ip], p)
+		mu.Unlock()
+	})
+	t.Cleanup(func() { govee.SetTestControlSink(nil) })
+	take := func(ip string) []string {
+		mu.Lock()
+		defer mu.Unlock()
+		got := sent[ip]
+		sent = map[string][]string{}
+		return got
+	}
+
+	// Never set: paints leave the lamp's own level be, and it shows as full.
+	a.paintScene(false)
+	for _, p := range take(bar) {
+		if strings.Contains(p, "MwUVAg") {
+			t.Fatalf("a level was sent before one was chosen: %s", p)
+		}
+	}
+	if got := a.snapshot().FrontLevel; got != 100 {
+		t.Fatalf("unset level shows as %d, want 100", got)
+	}
+
+	a.SetFrontLevel(40)
+	mu.Lock()
+	toBulb := len(sent[bulb])
+	mu.Unlock()
+	if got := take(bar); len(got) != 1 || !strings.Contains(got[0], level40) || toBulb != 0 {
+		t.Fatalf("bar got %v, bulb %d writes; want the level alone, on the bar alone", got, toBulb)
+	}
+
+	for name, paint := range map[string]func(){
+		"palette":  func() { a.paintScene(false) },
+		"warmness": func() { a.paintWarmness(false) },
+	} {
+		paint()
+		if got := take(bar); len(got) < 2 || !strings.Contains(got[len(got)-1], level40) {
+			t.Fatalf("%s paint must end on the level, got %v", name, got)
+		}
+	}
+
+	a.barScene = "Cyber"
+	a.applyBarScene(false)
+	got := take(bar)
+	levelAt, sceneAt := -1, -1
+	for i, p := range got {
+		if strings.Contains(p, level40) {
+			levelAt = i
+		}
+		if strings.Contains(p, `"MwUE`) {
+			sceneAt = i
+		}
+	}
+	if levelAt < 0 || sceneAt < levelAt {
+		t.Fatalf("want the level, then the scene, got %v", got)
+	}
+
+	// During a scene the level lands at once and the scene starts again after.
+	a.SetFrontLevel(40)
+	time.Sleep(barSceneSettle + 150*time.Millisecond)
+	got = take(bar)
+	if len(got) < 2 || !strings.Contains(got[0], level40) || !strings.Contains(strings.Join(got, "\n"), `"MwUE`) {
+		t.Fatalf("want the level, then the scene again, got %v", got)
+	}
+}

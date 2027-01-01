@@ -174,6 +174,10 @@ export function SetConfigAPIKey(arg1) {
   return window['go']['main']['App']['SetConfigAPIKey'](arg1);
 }
 
+export function SetFrontLevel(arg1) {
+  return window['go']['main']['App']['SetFrontLevel'](arg1);
+}
+
 export function SetFrontWarmth(arg1) {
   return window['go']['main']['App']['SetFrontWarmth'](arg1);
 }

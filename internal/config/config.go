@@ -221,6 +221,10 @@ type Settings struct {
 	// lamps that carry one beside their colour LEDs (govee.HasFrontLight).
 	// It is held apart from Warmness so it survives palette and solid modes.
 	FrontWarmth int `json:"frontWarmth"`
+	// FrontLevel is how bright that front light is, 1 to 100 percent, beside
+	// the lamp's overall brightness. 0 means it was never set here, so the
+	// lamp keeps whatever level it was given elsewhere.
+	FrontLevel int `json:"frontLevel,omitempty"`
 	// BarScene names the Govee scene playing on a front-light lamp's colour
 	// LEDs (the monitor bar's back light). Empty: they follow the room.
 	BarScene string `json:"barScene,omitempty"`
@@ -263,6 +267,7 @@ type settingsFile struct {
 	WarmMode        *bool   `json:"warmMode"`
 	Warmness        *int    `json:"warmness"`
 	FrontWarmth     *int    `json:"frontWarmth"`
+	FrontLevel      *int    `json:"frontLevel"`
 	BarScene        *string `json:"barScene"`
 	FadeSeconds     *int    `json:"fadeSeconds"`
 	FadeDrift       *int    `json:"fadeDrift"`
@@ -464,6 +469,9 @@ func LoadSettings() Settings {
 	}
 	if raw.FrontWarmth != nil {
 		s.FrontWarmth = *raw.FrontWarmth
+	}
+	if raw.FrontLevel != nil {
+		s.FrontLevel = max(0, min(100, *raw.FrontLevel))
 	}
 	if raw.BarScene != nil {
 		s.BarScene = *raw.BarScene
