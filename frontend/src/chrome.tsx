@@ -131,6 +131,10 @@ export function BrightnessSlider({
           onPointerDown={(e) => e.stopPropagation()}
           onPointerUp={() => setLive(null)}
           onPointerCancel={() => setLive(null)}
+          // Arrow keys move the slider with no pointer to release. Without
+          // these it would hold that value and ignore every later change.
+          onKeyUp={() => setLive(null)}
+          onBlur={() => setLive(null)}
           onChange={(e) => push(Number(e.target.value))}
         />
       </div>
@@ -151,6 +155,7 @@ export function WarmnessSlider({ value }: { value: number }) {
         <input className="brightness-slider" type="range" min={2000} max={6500} step={100}
           value={shown} aria-label="Warmness" aria-valuetext={`${percent}% warm, ${shown} Kelvin`}
           onPointerDown={(e) => e.stopPropagation()} onPointerUp={() => setLive(null)} onPointerCancel={() => setLive(null)}
+          onKeyUp={() => setLive(null)} onBlur={() => setLive(null)}
           onChange={(e) => { const next = Number(e.target.value); setLive(next); void SetWarmness(next) }} />
       </div>
       <span className="meter-val">{percent}% · {shown}K</span>
@@ -168,6 +173,7 @@ export function FrontLevelSlider({ value }: { value: number }) {
         <input className="brightness-slider" type="range" min={1} max={100} step={1}
           value={shown} aria-label="Front light brightness" aria-valuetext={`${shown}%`}
           onPointerDown={(e) => e.stopPropagation()} onPointerUp={() => setLive(null)} onPointerCancel={() => setLive(null)}
+          onKeyUp={() => setLive(null)} onBlur={() => setLive(null)}
           onChange={(e) => { const next = Number(e.target.value); setLive(next); void SetFrontLevel(next) }} />
       </div>
       <span className="meter-val">{shown}%</span>
@@ -187,6 +193,7 @@ export function FrontWarmthSlider({ value }: { value: number }) {
         <input className="brightness-slider" type="range" min={2700} max={6500} step={100}
           value={shown} aria-label="Front light warmth" aria-valuetext={`${percent}% warm, ${shown} Kelvin`}
           onPointerDown={(e) => e.stopPropagation()} onPointerUp={() => setLive(null)} onPointerCancel={() => setLive(null)}
+          onKeyUp={() => setLive(null)} onBlur={() => setLive(null)}
           onChange={(e) => { const next = Number(e.target.value); setLive(next); void SetFrontWarmth(next) }} />
       </div>
       <span className="meter-val">{percent}% · {shown}K</span>

@@ -67,18 +67,19 @@ export function HUD({ state }: Props) {
       // Star / asterisk: numpad *, or Shift+8 on the number row.
       if (e.code === 'NumpadMultiply' || e.key === '*') {
         e.preventDefault()
-        void ToggleWarmMode()
+        if (!e.repeat) void ToggleWarmMode()
         return
       }
       if (e.code === 'Digit0' || e.code === 'Numpad0') {
         e.preventDefault()
-        void ToggleAll()
+        if (!e.repeat) void ToggleAll()
         return
       }
       const slot = keyToSlot(e)
       if (slot) {
         e.preventDefault()
-        void ToggleSlot(slot)
+        // A held key repeats, which would flash the light on and off.
+        if (!e.repeat) void ToggleSlot(slot)
         return
       }
       if (e.code === 'NumpadAdd' || e.key === '+') {
@@ -93,7 +94,7 @@ export function HUD({ state }: Props) {
       }
       if (e.code === 'Slash' || e.code === 'NumpadDivide' || e.key === '/') {
         e.preventDefault()
-        void ToggleGradient()
+        if (!e.repeat) void ToggleGradient()
         return
       }
       if (e.key === ',' || e.key === 'g' || e.key === 'G') {

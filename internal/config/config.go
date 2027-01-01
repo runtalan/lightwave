@@ -531,9 +531,34 @@ func SaveSettings(s Settings) error {
 	}
 	path := SettingsPath()
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return os.WriteFile("config.json", b, 0o600)
+		path = "config.json"
 	}
-	return os.WriteFile(path, b, 0o600)
+	return writeFileAtomic(path, b)
+}
+
+// writeMu keeps two saves from interleaving on the same file.
+var writeMu sync.Mutex
+
+// writeFileAtomic replaces path in one step, so a crash or a second writer
+// part-way through cannot leave a half-written file, which would load as an
+// empty pad map or default settings.
+func writeFileAtomic(path string, b []byte) error {
+	writeMu.Lock()
+	defer writeMu.Unlock()
+	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name()) // a no-op once renamed
+	// CreateTemp makes the file 0600, the mode these files have always had.
+	if _, err := tmp.Write(b); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
 }
 
 // EnvFileHint names the .env file the app loaded, for display in Config.
@@ -708,7 +733,7 @@ func SaveSlotFile(f SlotFile) error {
 	}
 	path := MappingPath()
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return os.WriteFile("slots.json", b, 0o600)
+		path = "slots.json"
 	}
-	return os.WriteFile(path, b, 0o600)
+	return writeFileAtomic(path, b)
 }

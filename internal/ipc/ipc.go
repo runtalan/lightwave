@@ -69,19 +69,25 @@ func (s *Server) SetReplier(r Replier) {
 }
 
 // Publish pushes a line to every subscribed client. Never blocks: a client that
-// is not draining its channel simply misses the update, which is correct for
-// state snapshots where only the newest matters.
+// is not draining its channel loses the oldest line waiting, since these are
+// state snapshots and only the newest matters.
 func (s *Server) Publish(line string) {
 	if s == nil {
 		return
 	}
+	// Held throughout, so Close cannot close a channel about to be sent on.
 	s.mu.Lock()
-	subs := make([]chan string, 0, len(s.subs))
+	defer s.mu.Unlock()
 	for ch := range s.subs {
-		subs = append(subs, ch)
-	}
-	s.mu.Unlock()
-	for _, ch := range subs {
+		select {
+		case ch <- line:
+			continue
+		default:
+		}
+		select {
+		case <-ch:
+		default:
+		}
 		select {
 		case ch <- line:
 		default:
@@ -231,6 +237,7 @@ func (s *Server) Close() {
 	for ch := range subs {
 		close(ch)
 	}
+	// Closing the listener removes the socket file. Removing it again could
+	// delete the one a relaunched Lightwave has just made.
 	_ = s.ln.Close()
-	_ = os.Remove(SockPath())
 }

@@ -47,6 +47,7 @@
     'GetState', 'GetSlots', 'GetActivePool', 'GetPaletteIndex', 'Dancing',
     'ToggleSlot', 'ToggleAll', 'AllOn', 'AllOff',
     'SetBrightness', 'CycleColor', 'SetPalette', 'ToggleDance', 'ToggleGradient',
+    'ToggleWarmMode', 'SetWarmness', 'SetFrontWarmth', 'SetFrontLevel',
   ]
 
   // Everything else resolves locally without touching the network. A phone has
@@ -128,6 +129,16 @@
     var src = '_lw/events'
     if (token) src += '?token=' + encodeURIComponent(token)
     var es = new EventSource(src)
+    // Runs on every reconnect too. Whatever changed while the phone was asleep
+    // was pushed to nobody, so ask for the state as it stands.
+    es.onopen = function () {
+      App.GetState().then(
+        function (s) {
+          emit('state', s)
+        },
+        function () {}
+      )
+    }
     es.onmessage = function (ev) {
       var msg
       try {

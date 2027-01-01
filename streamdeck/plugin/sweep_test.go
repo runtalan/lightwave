@@ -73,9 +73,11 @@ func TestMonitorCmdPicksTheKnobsJob(t *testing.T) {
 	st := lw.State{
 		Warmness:    3000,
 		FrontWarmth: 4000,
+		Brightness:  50,
 		Pads: []lw.Pad{
-			{Number: 1, Bound: true, On: true, Trim: 100},
-			{Number: 9, Bound: true, On: true, Front: true, Trim: 60},
+			{Number: 1, Bound: true, On: true, Trim: 100, Level: 50},
+			// Brighter than the room, where the main dial can leave it.
+			{Number: 9, Bound: true, On: true, Front: true, Trim: 160, Level: 80},
 		},
 	}
 	for _, c := range []struct {
@@ -87,8 +89,8 @@ func TestMonitorCmdPicksTheKnobsJob(t *testing.T) {
 		{knobTemperature, false, 2, "FRONT_WARMTH 3800"}, // clockwise is warmer
 		{knobTemperature, false, -1, "FRONT_WARMTH 4100"},
 		{knobTemperature, true, 1, "FRONT_WARMTH 3900"}, // the bar's own, not the room's
-		{knobBrightness, false, 3, "TRIM 9 66"},
-		{knobBrightness, true, -40, "TRIM 9 1"}, // never 0: that would clear the trim
+		{knobBrightness, false, 3, "LEVEL 9 86"},        // on from where it is, not from the slider
+		{knobBrightness, true, -50, "LEVEL 9 1"},        // never 0: that would be off
 		{knobBrightness, false, 0, ""},
 		{knobScene, false, 3, "BAR_SCENE 3"},
 		{knobScene, true, -1, "BAR_SCENE -1"}, // scenes play in Warmness mode too
