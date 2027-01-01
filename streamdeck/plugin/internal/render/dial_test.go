@@ -85,3 +85,39 @@ func TestSceneStripPlacesTheIcon(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A bar for every light at once, one light's bar, a light that is off, and a
+// front light's level are four different pictures.
+func TestLevelStripsSayWhatTheyMeasure(t *testing.T) {
+	one, err := LevelStrip(58, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	off, _ := LevelStrip(58, false)
+	room, _ := LevelsStrip([]int{58, 58, 58})
+	front, _ := FrontLevelStrip(58, 2700, true)
+	seen := map[string]string{}
+	for name, img := range map[string]string{"one light": one, "off": off, "the room": room, "front light": front} {
+		if other, dup := seen[img]; dup {
+			t.Fatalf("%s and %s draw the same strip", name, other)
+		}
+		seen[img] = name
+	}
+	if alone, _ := LevelsStrip([]int{58}); alone != one {
+		t.Fatal("a room of one light should draw as that light's bar")
+	}
+	if dir := os.Getenv("LIGHTWAVE_RENDER_DIR"); dir != "" {
+		for name, f := range map[string]func() (string, error){
+			"level-one":        func() (string, error) { return LevelStrip(58, true) },
+			"level-off":        func() (string, error) { return LevelStrip(58, false) },
+			"level-room4":      func() (string, error) { return LevelsStrip([]int{35, 58, 58, 80}) },
+			"level-room9":      func() (string, error) { return LevelsStrip([]int{20, 35, 58, 58, 58, 70, 80, 90, 100}) },
+			"level-front":      func() (string, error) { return FrontLevelStrip(70, 2700, true) },
+			"level-front-cool": func() (string, error) { return FrontLevelStrip(70, 6500, true) },
+		} {
+			uri, _ := f()
+			raw, _ := base64.StdEncoding.DecodeString(strings.TrimPrefix(uri, "data:image/png;base64,"))
+			_ = os.WriteFile(filepath.Join(dir, name+".png"), raw, 0o644)
+		}
+	}
+}

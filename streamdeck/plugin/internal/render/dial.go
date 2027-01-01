@@ -129,17 +129,65 @@ func frontStrip(kelvin int) (string, error) {
 	return encode(img)
 }
 
-// LevelStrip renders a 0-100 level as a bar filled from the left.
-func levelStrip(pct int) (string, error) {
+// LevelStrip renders a 0-100 level as a bar filled from the left. A light that
+// is off keeps its level, so live false draws the bar faint and without its
+// cap: that is where the light will come back, not light in the room now.
+func levelStrip(pct int, live bool) (string, error) {
 	img := image.NewRGBA(image.Rect(0, 0, StripW, StripH))
+	levelBar(img, band, pct, neon, magenta, live, true)
+	return encode(img)
+}
+
+// levelBar fills r from the left up to pct, shading from lo to hi across the
+// whole of r, over a dim track. cap marks the level with a bright bar.
+func levelBar(img *image.RGBA, r image.Rectangle, pct int, lo, hi color.RGBA, live, cap bool) {
 	pct = max(0, min(100, pct))
-	fillRect(img, band.Min.X, band.Min.Y, band.Dx(), band.Dy(), dim, 0.35)
-	lit := band.Dx() * pct / 100
-	for x := 0; x < lit; x++ {
-		c := lerp(neon, magenta, float64(x)/float64(band.Dx()-1))
-		fillRect(img, band.Min.X+x, band.Min.Y, 1, band.Dy(), c, 1)
+	a := 1.0
+	if !live {
+		a = 0.3
 	}
-	marker(img, band.Min.X, band.Max.X, float64(pct)/100, band.Min.Y-6, band.Max.Y+6)
+	fillRect(img, r.Min.X, r.Min.Y, r.Dx(), r.Dy(), dim, 0.35)
+	lit := r.Dx() * pct / 100
+	for x := 0; x < lit; x++ {
+		c := lerp(lo, hi, float64(x)/float64(max(1, r.Dx()-1)))
+		fillRect(img, r.Min.X+x, r.Min.Y, 1, r.Dy(), c, a)
+	}
+	if live && cap {
+		marker(img, r.Min.X, r.Max.X, float64(pct)/100, r.Min.Y-6, r.Max.Y+6)
+	}
+}
+
+// LevelsStrip draws one row per light, each filled to that light's level, so
+// the strip for the whole room is a stack and cannot be taken for one light's
+// single bar. One light draws as LevelStrip does.
+func levelsStrip(levels []int) (string, error) {
+	n := len(levels)
+	if n == 0 {
+		return levelStrip(0, false)
+	}
+	if n == 1 {
+		return levelStrip(levels[0], true)
+	}
+	img := image.NewRGBA(image.Rect(0, 0, StripW, StripH))
+	gap := 4
+	if n > 5 {
+		gap = 2
+	}
+	h := max(2, (band.Dy()-gap*(n-1))/n)
+	y := band.Min.Y + (band.Dy()-(h*n+gap*(n-1)))/2
+	for _, pct := range levels {
+		levelBar(img, image.Rect(band.Min.X, y, band.Max.X, y+h), pct, neon, magenta, true, false)
+		y += h + gap
+	}
+	return encode(img)
+}
+
+// FrontLevelStrip is a level bar in the front light's own white, so the front
+// light's level cannot be taken for the whole bar's brightness.
+func frontLevelStrip(pct, kelvin int, live bool) (string, error) {
+	img := image.NewRGBA(image.Rect(0, 0, StripW, StripH))
+	white := rgba(KelvinRGB(max(MinFrontKelvin, min(MaxFrontKelvin, kelvin))))
+	levelBar(img, band, pct, lerp(bg, white, 0.45), white, live, true)
 	return encode(img)
 }
 

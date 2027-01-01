@@ -105,6 +105,41 @@ type SlotView struct {
 	// Trim is this pad's brightness trim, 1-100, or 0 when untrimmed (the
 	// pad tracks the slider exactly). See config.SlotBinding.Trim.
 	Trim int `json:"trim"`
+	// Color, Palette and Kelvin are the lamp's own colour when it has been
+	// set apart from the room: Color is "palette" or "warm", and empty while
+	// it follows the room.
+	Color   string `json:"color,omitempty"`
+	Palette string `json:"palette,omitempty"`
+	Kelvin  int    `json:"kelvin,omitempty"`
+	// Tint is the colours the lamp draws from, as #rrggbb: its own palette or
+	// white, otherwise the room's. The HUD lights a pad in these, so the pads
+	// show which lamps follow the room and which do not.
+	Tint []string `json:"tint,omitempty"`
+}
+
+// tintOf writes colours as the #rrggbb strings the HUD paints with.
+func tintOf(cs []color.RGBK) []string {
+	out := make([]string, len(cs))
+	for i, c := range cs {
+		out[i] = fmt.Sprintf("#%02x%02x%02x", clamp8(c.R), clamp8(c.G), clamp8(c.B))
+	}
+	return out
+}
+
+func clamp8(v int) int { return max(0, min(255, v)) }
+
+// slotTintLocked is the colours a bound lamp draws from: its own palette or
+// white when it has one, otherwise room, the room's. Caller holds a.mu.
+func slotTintLocked(s config.SlotBinding, room []string) []string {
+	switch s.Color {
+	case config.LampWarm:
+		return tintOf([]color.RGBK{warmRGB(s.Kelvin)})
+	case config.LampPalette:
+		if i, ok := color.IndexOf(s.Palette); ok {
+			return tintOf(color.Palettes[i].Colors)
+		}
+	}
+	return room
 }
 
 type HUDState struct {
@@ -1401,6 +1436,13 @@ func (a *App) snapshotLocked() HUDState {
 	for _, d := range a.catalog {
 		byID[govee.NormalizeID(d.ID)] = d
 	}
+	// What a lamp that follows the room is drawing from.
+	var roomTint []string
+	if a.warmMode {
+		roomTint = tintOf([]color.RGBK{warmRGB(a.warmness)})
+	} else {
+		roomTint = tintOf(a.engine.Palette().Colors)
+	}
 	for i := 1; i <= 9; i++ {
 		s := a.slots[i-1]
 		v := SlotView{
@@ -1412,6 +1454,12 @@ func (a *App) snapshotLocked() HUDState {
 			Active:   a.pool[i],
 			Online:   s.IP != "",
 			Trim:     s.Trim,
+		}
+		if s.DeviceID != "" {
+			v.Tint = slotTintLocked(s, roomTint)
+			if s.OwnColor() {
+				v.Color, v.Palette, v.Kelvin = s.Color, s.Palette, s.Kelvin
+			}
 		}
 		if d, ok := byID[govee.NormalizeID(s.DeviceID)]; ok {
 			if v.Name == "" {

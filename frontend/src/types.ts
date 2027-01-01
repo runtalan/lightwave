@@ -14,8 +14,26 @@ export type SlotView = {
   ip: string
   active: boolean
   online: boolean
-  // Brightness trim, 1-100, or 0 when untrimmed (tracks the slider exactly).
+  // Brightness trim, in percent of the slider, or 0 when untrimmed (tracks
+  // the slider exactly).
   trim: number
+  // The lamp's own colour when it is set apart from the room: 'palette' with
+  // a palette name, or 'warm' with a Kelvin value. Absent while it follows the
+  // room.
+  color?: string
+  palette?: string
+  kelvin?: number
+  // The colours the lamp draws from, as #rrggbb: its own, or the room's.
+  tint?: string[]
+}
+
+export type ColorMode = 'warmness' | 'palette' | 'solid'
+
+// The room's colour mode, named as the Stream Deck names it: Palette is a
+// gradient across the lights and Solid one shared colour.
+export function colorMode(state: { warmMode: boolean; gradient: boolean }): ColorMode {
+  if (state.warmMode) return 'warmness'
+  return state.gradient ? 'palette' : 'solid'
 }
 
 export type SettingsView = {

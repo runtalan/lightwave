@@ -150,7 +150,7 @@ export function WarmnessSlider({ value }: { value: number }) {
   const percent = Math.round((6500 - shown) * 100 / 4500)
   return (
     <div className="meter warmness-meter no-drag" data-no-drag style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}>
-      <span className="meter-label">warmth</span>
+      <span className="meter-label">warmness</span>
       <div className="meter-track">
         <input className="brightness-slider" type="range" min={2000} max={6500} step={100}
           value={shown} aria-label="Warmness" aria-valuetext={`${percent}% warm, ${shown} Kelvin`}
@@ -188,10 +188,10 @@ export function FrontWarmthSlider({ value }: { value: number }) {
   const percent = Math.round((6500 - shown) * 100 / 3800)
   return (
     <div className="meter warmness-meter no-drag" data-no-drag style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}>
-      <span className="meter-label">front warmth</span>
+      <span className="meter-label">front warmness</span>
       <div className="meter-track">
         <input className="brightness-slider" type="range" min={2700} max={6500} step={100}
-          value={shown} aria-label="Front light warmth" aria-valuetext={`${percent}% warm, ${shown} Kelvin`}
+          value={shown} aria-label="Front light warmness" aria-valuetext={`${percent}% warm, ${shown} Kelvin`}
           onPointerDown={(e) => e.stopPropagation()} onPointerUp={() => setLive(null)} onPointerCancel={() => setLive(null)}
           onKeyUp={() => setLive(null)} onBlur={() => setLive(null)}
           onChange={(e) => { const next = Number(e.target.value); setLive(next); void SetFrontWarmth(next) }} />

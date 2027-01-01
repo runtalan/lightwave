@@ -32,37 +32,42 @@ The cloud is used for exactly one thing: reading your light *names* during setup
 | **1–9** | Toggle that light on or off |
 | **0** | Toggle every light — all off, or all back on |
 | **Slider / dial** | Dim every lit light together, smoothly |
-| **Front level / front warmth** | Shown while a monitor light bar (H2800) is on: the brightness and white temperature of its front light alone |
-| **+** | Cycle color palettes |
-| **−** | Switch between single-color and gradient scenes |
-| **\*** | Toggle between LightWave palettes and Warmness mode |
+| **Front level / front warmness** | Shown while a monitor light bar (H2800) is on: the brightness and white temperature of its front light alone |
+| **+** / **−** | Next or previous color palette; warmer or cooler in Warmness mode |
+| **/** | Switch between Palette (a gradient across the lights) and Solid (one color each) |
+| **\*** | Switch Warmness mode on or off |
+| **F** | Start or stop the slow color fade |
 | **Enter** | Hide the window (it keeps running) |
-| **.** | Quit |
+| **.** | Quit. Press it twice: the first press asks, so a stray key cannot close the app |
 
-Lights that are on glow on screen, so the window is a live map of the room. If you change a light in the Govee app or flip a physical switch, Lightwave notices and updates.
+The three names under the palette (**Warmness**, **Palette**, **Solid**) show which color mode the room is in; click one to switch. They are the same three modes as the Stream Deck's Color Mode key.
+
+Lights that are on glow on screen in their own colors, so the window is a live map of the room. A light you have given its own palette, white or level says so under its name. If you change a light in the Govee app or flip a physical switch, Lightwave notices and updates.
 
 ### Color palettes
 
-Nineteen built-in palettes, in two groups.
+Twenty-one built-in palettes, in three groups.
 
 **Vivid** — for when the lights are part of the room's character: Warm Whites, Soft Ambers, Deep Oranges, Reds, Purples, Ocean, Fall Leaves, Sunset, Campfire, Embers, Golden Hour, Last Light, Seventies, Desert Dusk.
 
 **Peaceful** — quiet light to live under rather than look at: Sage, Lavender Mist, Candlelight, Morning Haze, Blush.
 
+**Whites** — Ivory and Pure White.
+
 The peaceful set stays inside a narrow band of hue and lightness, and every swatch keeps a grey undertone instead of running a channel to full — that is what separates sage from lime, and dusty rose from red. Candlelight sits at the 1850–2150K a candle actually burns at, deeper and oranger than Warm Whites, for the end of an evening rather than the working part of one.
 
 Because they are low-contrast, pooled lamps land on closely related shades rather than contrasting ones. That is the point: the room reads as calm and whole. The vivid palettes are still there when a set of lamps should read as distinct.
 
-When several lights are on, they don't all get the same color — Lightwave spreads related shades across the group, so a room reads as *composed* rather than uniform. Press `*` and those colors drift slowly through the palette, each light offset from the next.
+When several lights are on, they don't all get the same color — Lightwave spreads related shades across the group, so a room reads as *composed* rather than uniform. Press `F` and those colors drift slowly through the palette, each light offset from the next.
 
 ### Single or gradient scenes
 
-Press `−` to switch between the two scene styles:
+Press `/` to switch between the two scene styles:
 
-- **Single** — every light gets one color from the palette.
-- **Gradient** — RGBIC strips get a *multi-color* scene instead: the palette is painted across the strip's length as a smooth ramp, so one strip shows several related shades at once. Each strip starts its ramp at a different point in the palette, so two strips in a room complement rather than mirror each other.
+- **Solid** — every light gets one color from the palette.
+- **Palette** (a gradient) — RGBIC strips get a *multi-color* scene instead: the palette is painted across the strip's length as a smooth ramp, so one strip shows several related shades at once. Each strip starts its ramp at a different point in the palette, so two strips in a room complement rather than mirror each other.
 
-Gradient mode stays inside the palette you picked — it's the same theme, spread out in space rather than collapsed to one color. It also works while the `*` fade is running, in which case the gradient travels along the strip.
+Gradient mode stays inside the palette you picked — it's the same theme, spread out in space rather than collapsed to one color. It also works while the fade is running, in which case the gradient travels along the strip.
 
 Lights that can't show more than one color at a time — single-zone bulbs, and anything on Wi-Fi, since Govee's LAN API has no multi-zone command — fall back to the middle color of the ramp, which is the color they would have shown in single mode. Nothing goes dark, and gradient mode is safe to leave on with a mixed set of lights.
 
@@ -231,18 +236,18 @@ Lightwave ships an Elgato Stream Deck plugin, so your lights live on the deck al
 | **Status** | Live display: what's on, brightness, palette (or warmness) and its colors, pattern, and fade state. Press to turn everything off, or bring back the lights that were on last |
 | **Light** | Toggle one light; the key shows its name and lights up when on. Rename it in Stream Deck if the light's own name is too long for a key |
 | **All Lights** | Everything off — or back on when all are off |
-| **Brightness** | A read-only readout of the current level on a key. On **Stream Deck +**, turn the dial to brighten or dim every light by the same amount from where each one is, so a light set brighter or dimmer than the rest keeps that difference. Tap or push the dial to step through each light that's on and turn just that one; a tap past the last light goes back to **All**. The app's slider and the MIDI fader are absolute: they put every light at the slider's level (100% is 100% on every light) |
-| **Palette** | Step to the next or previous palette — or warmer/cooler in Warmness mode. Each key shows where you'll land. A key can also jump straight to one palette. On **Stream Deck +** the dial turns through palettes or temperatures, the touch strip shows the current one, and pushing it switches mode |
-| **Color Mode** | Switch between **Warmness** (one adjustable white), **Palette** (a gradient across your lights) and **Solid Color** (one shared color). The key shows the current mode, its colors, and which mode a press moves to. Works as a key or a **Stream Deck +** dial |
-| **Monitor Bar** | A **Stream Deck +** dial for a monitor light bar (H2800). Push it to step through **Temperature** (the front light's warmth), **Brightness** (the bar's own level) and **Scene**; turn to adjust whichever is showing. The Scene page plays Govee's effects for the bar (Cyber, Colorful, Esports, Flow and the rest) on its back light. Turn past the last scene, or back before the first, and the bar follows the room's colors again |
+| **Brightness** | A read-only readout of the current level on a key. On **Stream Deck +**, turn the dial to brighten or dim every light by the same amount from where each one is, so a light set brighter or dimmer than the rest keeps that difference (one that reaches 100% or 1% stops there while the others carry on). Tap or push the dial to step through each light that's on and turn just that one; a tap past the last light goes back to **All**, and so does leaving the dial alone for five seconds, so at rest it always means the whole room. The touch strip shows a row for each light on **All** and a single bar on one light. The app's slider and the MIDI fader are absolute: they put every light at the slider's level (100% is 100% on every light) |
+| **Palette** | Step to the next or previous palette — or warmer/cooler in Warmness mode. Each key shows where you'll land. A key can also jump straight to one palette. On **Stream Deck +** the dial turns through palettes or temperatures, the touch strip shows the current one, and pushing it switches mode. Holding a finger on the touch strip switches mode too; a quick tap there does nothing, so brushing the strip cannot change the room |
+| **Color Mode** | Switch between **Warmness** (one adjustable white), **Palette** (a gradient across your lights) and **Solid Color** (one shared color). The key shows the current mode, its colors, and which mode a press moves to. Works as a key or a **Stream Deck +** dial: push the dial, or hold a finger on the touch strip, for the next mode (a quick tap on the strip does nothing) |
+| **Monitor Bar** | A **Stream Deck +** dial for a monitor light bar (H2800). Push it to step through the front light's **Warmness** and **Level** (the same two as the app's front sliders), the whole bar's **Brightness**, and **Scene**; turn to adjust whichever the touch strip names. On Scene a slow turn moves one scene a click and a fast spin skips ahead. The Scene page plays Govee's effects for the bar (Cyber, Colorful, Esports, Flow and the rest) on its back light. Turn past the last scene, or back before the first, and the bar follows the room's colors again |
 | **Color Fade** | Start or stop the slow fade — the key says which it will do. Starting it from Warmness mode returns to your palette first |
 | **Pattern** | Switch between one shared color and a gradient across your lights — the key says which it will do |
 | **Tapo Plug** | Switch a TP-Link Tapo smart plug (P110, P115) on or off. The key shows the plug's name and, while it's on, how many watts it is drawing right now. Works without Lightwave running — see [Tapo plugs](#tapo-plugs) |
 | **Vacuum** | Start or pause a Dreame robot vacuum, or send it home. The key shows its battery and what it's doing. See [Dreame vacuum](#dreame-vacuum) |
 | **Vacuum Status** | For the **Stream Deck Neo** info bar: the Dreame vacuum's state, battery, and the minutes and area cleaned in the current run. It shows the account's one vacuum. Needs Stream Deck 7.6 or later. See [Dreame vacuum](#dreame-vacuum) |
-| **Light Sweep** | A **Stream Deck +** dial. Turn right and your lights come up one at a time in pad order; turn left and they go back down, last one first. Push for all off, or all on |
+| **Light Sweep** | A **Stream Deck +** dial. Turn right and your lights come up one at a time in pad order; turn left and they go back down, last one first. Push for all off, or all on; holding a finger on the touch strip does the same, and a quick tap there does nothing |
 | **Light Brightness** | A **Stream Deck +** dial for each light on its own. Turn to dim or brighten the light named on the touch strip, above or below the rest of the room; push to move to the next light that's on (lights that are off are skipped). The Brightness dial moves every light together and keeps each one's difference; the app's slider and the MIDI fader put every light back on the one level |
-| **Light Color** | A **Stream Deck +** dial that gives each light its own color. Turn to step the light through palettes — the touch strip previews the palette, outlining the color a single-color bulb takes from it — or warmer and cooler on a white. Tap the touch strip to switch the light between **Color**, **Warm** white and following the **Room**; push to move to the next light that's on. Pushing either light dial moves both, so they always adjust the same light. Changing the room's palette, warmness or mode puts every light back on the **Room** |
+| **Light Color** | A **Stream Deck +** dial that gives each light its own color. Turn to step the light through palettes — the touch strip previews the palette, outlining the color a single-color bulb takes from it — or warmer and cooler on a white. Tap the touch strip to switch the light between following the **Room**, a **Palette** of its own and a **Warmness** (white) of its own; push to move to the next light that's on. Pushing either light dial moves both, so they always adjust the same light. Changing the room's palette, warmness or mode puts every light back on the **Room** |
 
 ### The Status key
 
@@ -330,7 +335,7 @@ Dim with the knob and the on-screen slider moves. Toggle a light on the deck and
 
 **The dial does nothing.** See [the warning above](#️-if-your-dial-doesnt-do-anything) — it's almost always the controller's firmware mapping.
 
-**Stream Deck keys say "offline."** Lightwave isn't running. Start it; the keys recover automatically.
+**Stream Deck keys and dials say "Lightwave not running."** Lightwave has quit or was never started. Start it; they recover automatically.
 
 ---
 

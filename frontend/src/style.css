@@ -227,24 +227,52 @@ a,
   text-shadow: inherit;
 }
 
-.mode-heading, .mode-toggle {
-  background: none;
-  border: 0;
-  color: inherit;
-  cursor: pointer;
-  font: inherit;
-  letter-spacing: inherit;
-  padding: 0;
-  text-transform: inherit;
+/* The colour mode: three names side by side, the current one lit. It states
+   the mode and switches it, so nothing on the HUD has to name a mode twice. */
+.mode-switch {
+  display: flex;
+  width: fit-content;
+  margin-top: 8px;
+  border: 1px solid rgba(176, 38, 255, 0.35);
+  border-radius: 8px;
+  overflow: hidden;
+  -webkit-app-region: no-drag;
 }
 
-.mode-toggle {
-  color: var(--magenta);
-  display: block;
+.mode-switch button {
+  background: none;
+  border: 0;
+  cursor: pointer;
   font-family: "Oxanium", sans-serif;
-  font-size: 10px;
-  letter-spacing: .12em;
-  margin-top: 4px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: rgba(233, 213, 255, 0.68);
+  padding: 7px 11px;
+  transition:
+    color 120ms ease,
+    background-color 120ms ease;
+}
+
+.mode-switch button + button {
+  border-left: 1px solid rgba(176, 38, 255, 0.35);
+}
+
+.mode-switch button:hover {
+  color: var(--ice);
+  background-color: rgba(176, 38, 255, 0.14);
+}
+
+.mode-switch button.on {
+  color: #fff;
+  background: linear-gradient(90deg, rgba(176, 38, 255, 0.5), rgba(255, 46, 200, 0.5));
+}
+
+.mode-switch button:focus-visible {
+  outline: 1px solid var(--magenta);
+  outline-offset: -2px;
 }
 
 .warmness-meter .brightness-slider {
@@ -272,19 +300,6 @@ a,
   font-size: 13px;
   color: var(--magenta);
   pointer-events: none;
-}
-
-.mode-chip {
-  margin: 4px 0 0;
-  font-family: "Oxanium", sans-serif;
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.18em;
-  color: rgba(233, 213, 255, 0.55);
-}
-
-.mode-chip.on {
-  color: var(--magenta);
 }
 
 .mast.compact {
@@ -331,6 +346,11 @@ a,
 }
 
 .tile {
+  /* The two ends of the colours the lamp draws from. The HUD sets them per
+     pad; without them a lit pad glows in the app's own purple, as the pads in
+     Config do. */
+  --lamp-a: var(--neon);
+  --lamp-b: var(--magenta);
   position: relative;
   /* Fill exactly one grid row and never grow past it. Without an explicit
      height a tile sizes to its content (pad number + two-line name + badges),
@@ -350,6 +370,13 @@ a,
   padding: 8px;
   overflow: hidden;
   text-align: left;
+}
+
+/* The HUD's pads know their own height, so a short pad can tighten its text
+   (see the @container rule below). Config's pads size themselves differently
+   and are left alone. */
+.lights .tile {
+  container-type: size;
 }
 
 .tile .pad {
@@ -375,23 +402,38 @@ a,
   overflow-wrap: anywhere;
 }
 
-.tile .model {
+
+.tile .model,
+.tile .apart {
   font-family: "Oxanium", sans-serif;
-  font-size: 9px;
-  line-height: 1;
+  font-size: 10px;
+  line-height: 1.1;
   letter-spacing: 0.08em;
-  color: rgba(233, 213, 255, 0.58);
+  color: rgba(233, 213, 255, 0.62);
 }
 
+/* What sets a lamp apart from the room: its own palette or white, its own
+   level. Brighter than a model number, because it changes what a press does. */
+.tile .apart {
+  color: rgba(233, 213, 255, 0.92);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A lit pad glows in its lamp's colours. The dark wash at the foot keeps the
+   name readable whatever those colours are, a near-white palette included. */
 .tile.ignited {
-  border-color: var(--neon);
+  border-color: var(--lamp-a);
   box-shadow:
-    0 0 0 1px rgba(176, 38, 255, 0.45),
-    0 0 22px rgba(176, 38, 255, 0.55),
-    inset 0 0 24px rgba(255, 46, 200, 0.22);
+    0 0 0 1px color-mix(in srgb, var(--lamp-a) 45%, transparent),
+    0 0 22px color-mix(in srgb, var(--lamp-a) 55%, transparent),
+    inset 0 0 24px color-mix(in srgb, var(--lamp-b) 22%, transparent);
   background:
-    radial-gradient(circle at 50% 30%, rgba(255, 46, 200, 0.35), transparent 42%),
-    radial-gradient(circle at 50% 80%, rgba(176, 38, 255, 0.55), transparent 58%),
+    linear-gradient(to top, rgba(8, 5, 16, 0.78), rgba(8, 5, 16, 0) 58%),
+    radial-gradient(circle at 50% 30%, color-mix(in srgb, var(--lamp-b) 38%, transparent), transparent 42%),
+    radial-gradient(circle at 50% 80%, color-mix(in srgb, var(--lamp-a) 55%, transparent), transparent 58%),
     rgba(20, 6, 36, 0.8);
   /* The pulse layer's outer halo sits past the border; windows are fixed
      size, so a lit tile has nothing of its own to clip. Isolation keeps the
@@ -412,9 +454,9 @@ a,
   border-radius: inherit;
   pointer-events: none;
   box-shadow:
-    0 0 0 1px rgba(176, 38, 255, 0.35),
-    0 0 34px rgba(176, 38, 255, 0.55),
-    inset 0 0 32px rgba(255, 46, 200, 0.16);
+    0 0 0 1px color-mix(in srgb, var(--lamp-a) 35%, transparent),
+    0 0 34px color-mix(in srgb, var(--lamp-a) 55%, transparent),
+    inset 0 0 32px color-mix(in srgb, var(--lamp-b) 16%, transparent);
   opacity: 0;
   animation: plasma 1.8s ease-in-out infinite;
 }
@@ -429,7 +471,7 @@ a,
 }
 
 .tile .warn {
-  font-size: 8px;
+  font-size: 10px;
   letter-spacing: 0.12em;
   text-transform: uppercase;
   color: var(--amber);
@@ -438,12 +480,29 @@ a,
 
 /* Lamp reached over Bluetooth rather than LAN. */
 .tile .linkway {
-  font-size: 8px;
+  font-size: 10px;
   letter-spacing: 0.14em;
   text-transform: uppercase;
   color: #57d7ff;
   margin-top: 2px;
   opacity: 0.85;
+}
+
+/* With every slider showing the pads get short, and three lines of text would
+   climb over the pad's number. The name keeps to one line and the link badge
+   moves up beside the number. */
+@container (max-height: 84px) {
+  .tile .name {
+    -webkit-line-clamp: 1;
+  }
+
+  .tile .warn,
+  .tile .linkway {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    margin-top: 0;
+  }
 }
 
 .unbind {
@@ -707,6 +766,13 @@ a,
   padding-bottom: 10px;
 }
 
+/* Several sliders in a row sit closer together than one alone. With the
+   warmness slider and a monitor bar's two there are four, and at full spacing
+   they squeezed the pads until a pad's number ran into its name. */
+.meter + .meter {
+  margin-top: -14px;
+}
+
 /* Belt and braces: the fader and its track are explicitly no-drag, so the
    window-drag surface can never claim any part of the gesture. */
 .meter-track,
@@ -720,7 +786,7 @@ a,
 .meter-val,
 .hud-foot,
 .dim {
-  font-size: 10px;
+  font-size: 11px;
   letter-spacing: 0.16em;
   text-transform: uppercase;
 }
@@ -873,7 +939,7 @@ a,
 }
 
 .dim {
-  color: rgba(233, 213, 255, 0.45);
+  color: rgba(233, 213, 255, 0.62);
 }
 
 .setup .grid .tile,
@@ -1359,10 +1425,11 @@ a,
 }
 
 .tile.ignited:not(:disabled):hover {
+  border-color: var(--lamp-a);
   box-shadow:
-    0 0 0 1px rgba(176, 38, 255, 0.55),
-    0 0 28px rgba(176, 38, 255, 0.65),
-    inset 0 0 24px rgba(255, 46, 200, 0.28);
+    0 0 0 1px color-mix(in srgb, var(--lamp-a) 55%, transparent),
+    0 0 28px color-mix(in srgb, var(--lamp-a) 65%, transparent),
+    inset 0 0 24px color-mix(in srgb, var(--lamp-b) 28%, transparent);
 }
 
 .device:not(:disabled):hover {
@@ -1432,7 +1499,11 @@ a,
   font: inherit;
 }
 
-.keycap:hover kbd {
+.keycap:disabled {
+  opacity: 0.4;
+}
+
+.keycap:not(:disabled):hover kbd {
   border-color: var(--magenta);
   box-shadow: 0 0 10px rgba(255, 46, 200, 0.4);
 }
@@ -1577,4 +1648,11 @@ a,
   flex-wrap: wrap;
   gap: 8px;
   justify-content: center;
+}
+
+/* On a phone the mode switch is worked by thumb: give each name more room. */
+@media (pointer: coarse) {
+  .mode-switch button {
+    padding: 11px 14px;
+  }
 }

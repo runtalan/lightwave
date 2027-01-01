@@ -75,6 +75,9 @@ type State struct {
 	Warmness   int    `json:"warmness"`
 	// FrontWarmth is the temperature of front lights, in Kelvin.
 	FrontWarmth int `json:"frontWarmth"`
+	// FrontLevel is how bright that front light is, 1-100. 0 from a Lightwave
+	// too old to send it.
+	FrontLevel int `json:"frontLevel"`
 	// BarScene is the Govee scene on the light bar's back light, "" while it
 	// follows the room. BarSceneIndex is its place among BarSceneCount
 	// scenes, counting from 1.
@@ -261,7 +264,9 @@ func (c *Client) Command(cmd string) (State, error) {
 // Subscribe holds a connection open and calls onState for every push,
 // reconnecting for as long as the plugin runs. Lightwave may be restarted or
 // not yet started, so a failed connection is normal and simply retried.
-func (c *Client) Subscribe(onState func(State)) {
+// onGone is called each time the connection drops or cannot be made, which is
+// how the deck learns Lightwave has quit.
+func (c *Client) Subscribe(onState func(State), onGone func()) {
 	warned := false
 	for {
 		if err := c.subscribeOnce(onState); err != nil {
@@ -271,6 +276,9 @@ func (c *Client) Subscribe(onState func(State)) {
 			}
 		} else {
 			warned = false
+		}
+		if onGone != nil {
+			onGone()
 		}
 		time.Sleep(retryDelay)
 	}
@@ -286,6 +294,12 @@ func (c *Client) subscribeOnce(onState func(State)) error {
 		return err
 	}
 	log.Printf("subscribed to lightwave state")
+	// Lightwave pushes only when something changes, so ask once for where
+	// things stand: a deck showing "not running" must not wait for the next
+	// change to find out the app is back.
+	if st, err := c.Command("STATE"); err == nil {
+		onState(st)
+	}
 	r := bufio.NewReader(conn)
 	for {
 		// No read deadline: pushes are event-driven and may be far apart.

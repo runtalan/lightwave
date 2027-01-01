@@ -76,6 +76,21 @@ func (a *App) webCall(method string, args []json.RawMessage) (any, error) {
 	case "ToggleWarmMode":
 		a.ToggleWarmMode()
 		return a.webState(), nil
+	case "SetColorMode":
+		if len(args) == 0 {
+			return nil, fmt.Errorf("%s: missing argument 1", method)
+		}
+		var mode string
+		if err := json.Unmarshal(args[0], &mode); err != nil {
+			return nil, fmt.Errorf("%s: argument 1 must be a mode name", method)
+		}
+		switch mode {
+		case ModeWarmness, ModePalette, ModeSolid:
+		default:
+			return nil, fmt.Errorf("%s: mode must be warmness, palette or solid", method)
+		}
+		a.SetColorMode(mode)
+		return a.webState(), nil
 
 	case "SetWarmness":
 		n, err := intArg(0)

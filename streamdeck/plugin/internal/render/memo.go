@@ -89,9 +89,20 @@ func FrontStrip(kelvin int) (string, error) {
 	return cached(memoKey("FrontStrip", kelvin), func() (string, error) { return frontStrip(kelvin) })
 }
 
-// LevelStrip renders a 0-100 level as a bar filled from the left.
-func LevelStrip(pct int) (string, error) {
-	return cached(memoKey("LevelStrip", pct), func() (string, error) { return levelStrip(pct) })
+// LevelStrip renders a 0-100 level as a bar filled from the left, faint when
+// the light it measures is off.
+func LevelStrip(pct int, live bool) (string, error) {
+	return cached(memoKey("LevelStrip", pct, live), func() (string, error) { return levelStrip(pct, live) })
+}
+
+// LevelsStrip renders several lights' levels as a stack of rows.
+func LevelsStrip(levels []int) (string, error) {
+	return cached(memoKey("LevelsStrip", levels), func() (string, error) { return levelsStrip(levels) })
+}
+
+// FrontLevelStrip renders a front light's level in its own white.
+func FrontLevelStrip(pct, kelvin int, live bool) (string, error) {
+	return cached(memoKey("FrontLevelStrip", pct, kelvin, live), func() (string, error) { return frontLevelStrip(pct, kelvin, live) })
 }
 
 // PositionStrip renders place i of n on a touch strip.
