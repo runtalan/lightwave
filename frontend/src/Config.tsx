@@ -581,7 +581,9 @@ function LightsPane({
                   {...inlineField}
                   type="number"
                   min={1}
-                  max={100}
+                  // A lamp can run above the slider: the dials set shares
+                  // over 100, and a cap of 100 here refused to step them.
+                  max={1000}
                   defaultValue={slot?.trim || 100}
                   onBlur={(e) => onLeave(() => void trim(n, Number(e.target.value), slot?.trim || 100))}
                   onKeyDown={(e) => inlineKeys(e, () => setTrimming(null))}

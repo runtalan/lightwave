@@ -34,6 +34,9 @@ type Payload struct {
 	// a Stream Deck + dial, and the two are drawn differently.
 	Controller string `json:"controller"`
 	Ticks      int    `json:"ticks"`
+	// Hold is set on a touchTap when the finger stayed on the strip rather
+	// than tapping it.
+	Hold bool `json:"hold"`
 	// Want is what a Property Inspector asked for in a sendToPlugin message.
 	Want string `json:"want"`
 	// Globals is the plugin-wide settings, sent along by an inspector that has
@@ -369,4 +372,34 @@ func (w *Conn) SetFeedbackLayout(context, layout string) {
 		"context": context,
 		"payload": map[string]any{"layout": layout},
 	}, "setFeedback")
+}
+
+// Loopback returns a Conn with no Stream Deck behind it, and a function that
+// returns every message the Conn has sent so far, for tests that need to see
+// what the plugin would have drawn. stop closes both ends.
+func Loopback() (conn *Conn, sent func() []map[string]any, stop func()) {
+	plugin, deck := net.Pipe()
+	server := &Conn{c: deck}
+	var mu sync.Mutex
+	var got []map[string]any
+	go func() {
+		for {
+			b, _, err := server.readFrame()
+			if err != nil {
+				return
+			}
+			var m map[string]any
+			if json.Unmarshal(b, &m) == nil {
+				mu.Lock()
+				got = append(got, m)
+				mu.Unlock()
+			}
+		}
+	}()
+	sent = func() []map[string]any {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]map[string]any(nil), got...)
+	}
+	return &Conn{c: plugin}, sent, func() { plugin.Close(); deck.Close() }
 }

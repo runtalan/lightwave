@@ -84,7 +84,7 @@
       "UUID": "com.dinksf.lightwave.palette",
       "Name": "Palette / Warmness",
       "Icon": "imgs/actions/palette",
-      "Tooltip": "Step through palettes, or warmer/cooler in Warmness mode. Keys show where a press lands; on Stream Deck + the dial shows the current palette or temperature, and pushing it switches mode.",
+      "Tooltip": "Step through palettes, or warmer/cooler in Warmness mode. Keys show where a press lands; on Stream Deck + the dial shows the current palette or temperature, and pushing it switches mode. So does holding a finger on the touch strip; a quick tap there does nothing, so a brush of the strip cannot change the room.",
       "Controllers": [
         "Keypad",
         "Encoder"
@@ -92,9 +92,9 @@
       "Encoder": {
         "layout": "layouts/dial.json",
         "TriggerDescription": {
-          "Rotate": "Palette / warmth",
+          "Rotate": "Palette / warmness",
           "Push": "Switch mode",
-          "Touch": "Switch mode"
+          "LongTouch": "Switch mode"
         }
       },
       "PropertyInspectorPath": "ui/palette.html",
@@ -110,7 +110,7 @@
       "UUID": "com.dinksf.lightwave.mode",
       "Name": "Color Mode",
       "Icon": "imgs/actions/mode",
-      "Tooltip": "Switch between Warmness, Palette (a gradient across your lights) and Solid Color (one shared color). The key shows the current mode and which one a press moves to.",
+      "Tooltip": "Switch between Warmness, Palette (a gradient across your lights) and Solid Color (one shared color). The key shows the current mode and which one a press moves to. On Stream Deck + push the dial, or hold a finger on the touch strip, for the next mode; a quick tap on the strip does nothing.",
       "Controllers": [
         "Keypad",
         "Encoder"
@@ -120,7 +120,7 @@
         "TriggerDescription": {
           "Rotate": "Change mode",
           "Push": "Next mode",
-          "Touch": "Next mode"
+          "LongTouch": "Next mode"
         }
       },
       "States": [
@@ -173,7 +173,7 @@
       "UUID": "com.dinksf.lightwave.brightness",
       "Name": "Brightness",
       "Icon": "imgs/actions/brightness",
-      "Tooltip": "Shows the current brightness. Read-only on a key. On Stream Deck + turn the dial to brighten or dim every light by the same amount from where each one is, so lights set brighter or dimmer than the rest stay that way. Tap or push it to move through each light that is on, turning just that one, and on past the last back to all of them. The app's slider and the MIDI fader instead set every light to the one level.",
+      "Tooltip": "Shows the current brightness. Read-only on a key. On Stream Deck + turn the dial to brighten or dim every light by the same amount from where each one is, so lights set brighter or dimmer than the rest keep their difference; a light that reaches 100% or 1% stops there while the others carry on. Tap or push it to move through each light that is on, turning just that one, and on past the last back to all of them. Left alone for five seconds it goes back to all of them by itself, so at rest it is always the whole room. The app's slider and the MIDI fader instead set every light to the one level.",
       "Controllers": [
         "Keypad",
         "Encoder"
@@ -198,14 +198,14 @@
       "UUID": "com.dinksf.lightwave.monitor",
       "Name": "Monitor Bar",
       "Icon": "imgs/actions/monitor",
-      "Tooltip": "One dial for a monitor light bar. Push to step through Temperature (the front light's warmth), Brightness (the bar's own level) and Scene (Govee's effects, such as Cyber or Flow, on the back light); turn to adjust whichever is showing.",
+      "Tooltip": "One dial for a monitor light bar. Push to step through the front light's Warmness and Level, the whole bar's Brightness, and Scene (Govee's effects, such as Cyber or Flow, on the back light); turn to adjust whichever the touch strip names. On Scene a slow turn moves one scene a click and a fast spin skips ahead.",
       "Controllers": [
         "Encoder"
       ],
       "Encoder": {
         "layout": "layouts/dial.json",
         "TriggerDescription": {
-          "Rotate": "Temperature / brightness / scene",
+          "Rotate": "Front light / brightness / scene",
           "Push": "Next control",
           "Touch": "Next control"
         }
@@ -246,16 +246,16 @@
       "UUID": "com.dinksf.lightwave.lightcolor",
       "Name": "Light Color",
       "Icon": "imgs/actions/lightcolor",
-      "Tooltip": "Give each light its own color. Turn to step the light shown through palettes, with the touch strip previewing the palette, or warmer and cooler when it is on a white. Tap the touch strip to switch the light between Color, Warm white and following the room; push to move to the next light that is on. Pairs with Light Brightness: pushing either moves both to the next light.",
+      "Tooltip": "Give each light its own color. Turn to step the light shown through palettes, with the touch strip previewing the palette, or warmer and cooler when it is on a white. Tap the touch strip to switch the light between following the Room, a Palette of its own and a Warmness (white) of its own; push to move to the next light that is on. Pairs with Light Brightness: pushing either moves both to the next light.",
       "Controllers": [
         "Encoder"
       ],
       "Encoder": {
         "layout": "layouts/dial.json",
         "TriggerDescription": {
-          "Rotate": "This light's palette / warmth",
+          "Rotate": "This light's palette / warmness",
           "Push": "Next light",
-          "Touch": "Color / Warm / Room"
+          "Touch": "Room / Palette / Warmness"
         }
       },
       "States": [
@@ -270,7 +270,7 @@
       "UUID": "com.dinksf.lightwave.sweep",
       "Name": "Light Sweep",
       "Icon": "imgs/actions/sweep",
-      "Tooltip": "Turn the dial right to bring the lights up one at a time, in pad order; turn it left to take them back down, last one first. Push to jump straight to all off or all on.",
+      "Tooltip": "Turn the dial right to bring the lights up one at a time, in pad order; turn it left to take them back down, last one first. Push to jump straight to all off or all on; holding a finger on the touch strip does the same, and a quick tap there does nothing.",
       "Controllers": [
         "Encoder"
       ],
@@ -278,7 +278,8 @@
         "layout": "$B1",
         "TriggerDescription": {
           "Rotate": "Lights on/off",
-          "Push": "All off / all on"
+          "Push": "All off / all on",
+          "LongTouch": "All off / all on"
         }
       },
       "States": [

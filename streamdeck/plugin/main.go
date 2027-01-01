@@ -104,7 +104,7 @@ func main() {
 
 	// Lightwave state pushes drive key appearance, so keys reflect changes made
 	// from the HUD, the numpad, or the lamps themselves.
-	go p.client.Subscribe(p.onLightwaveState)
+	go p.client.Subscribe(p.onLightwaveState, p.onLightwaveGone)
 	go p.animate()
 	go p.sweepLoop()
 	go p.plugLoop()
@@ -143,7 +143,7 @@ type instance struct {
 	// controller is "Keypad" or "Encoder". A dial draws into its touch-strip
 	// layout rather than a key image, so the same action renders differently.
 	controller string
-	// offline is set while the key shows the "Lightwave offline" title, so the
+	// offline is set while the key shows that Lightwave is not running, so the
 	// first real state clears it.
 	offline bool
 	// custom is set once the user types their own key title in Stream Deck.
@@ -157,15 +157,19 @@ type instance struct {
 	// deliberately cleared is not re-filled on the next state push.
 	title, prevTitle string
 	titled           bool
-	// knob is which page a monitor bar dial is on: knobBrightness,
-	// knobScene, or "" for temperature. Pushing the dial moves to the next.
+	// knob is which page a monitor bar dial is on: knobFrontLevel,
+	// knobBrightness, knobScene, or "" for the front light's warmness.
+	// Pushing the dial moves to the next.
 	// Held here rather than read back from settings on every event, because
 	// an event already in flight still carries the settings from before the
 	// push and would move it straight back.
 	knob string
 	// pick is the light the main brightness dial is on, 0 for every light.
-	// A tap moves it; held here for the same reason as knob.
-	pick int
+	// A tap moves it, and it goes back to 0 once the dial has been left alone
+	// for pickIdle: at rest this dial always means the whole room. pickGen
+	// counts taps and turns, so a timer set by an earlier one does nothing.
+	pick    int
+	pickGen int
 	// layout is the touch-strip layout last set on a monitor bar dial, ""
 	// until the plugin has set one.
 	layout string
@@ -176,8 +180,9 @@ type settings struct {
 	Direction string `json:"direction,omitempty"`
 	// Knob is a monitor bar dial's saved page; see instance.knob.
 	Knob string `json:"knob,omitempty"`
-	// Light is the pad the light dials were last on; see plugin.light. On the
-	// main brightness dial it is that dial's own light; see instance.pick.
+	// Light is the pad the light dials were last on; see plugin.light. The
+	// main brightness dial used to save its own light here too; it no longer
+	// does, and one saved by an older build is ignored.
 	Light int `json:"light,omitempty"`
 	// Host and Name are a Tapo plug key's plug: its address on the LAN, and the
 	// label to draw on the key.
@@ -195,16 +200,22 @@ type settings struct {
 	Repeat int `json:"repeat,omitempty"`
 }
 
-// The monitor bar dial's pages, in the order a push walks them. Temperature
-// is the empty string, so settings saved before the pages had names still
-// read as it.
+// The monitor bar dial's pages, in the order a push walks them: the front
+// light's two, then the whole bar's brightness, then the back light's scenes.
+// Temperature is the empty string, so settings saved before the pages had
+// names still read as it.
 const (
 	knobTemperature = ""
+	knobFrontLevel  = "frontlevel"
 	knobBrightness  = "brightness"
 	knobScene       = "scene"
 )
 
-var monitorKnobs = []string{knobTemperature, knobBrightness, knobScene}
+var monitorKnobs = []string{knobTemperature, knobFrontLevel, knobBrightness, knobScene}
+
+// pickIdle is how long the main brightness dial stays on one light after the
+// last tap or turn before it goes back to every light.
+var pickIdle = 5 * time.Second
 
 // nextKnob is the page a push on the monitor bar dial moves to.
 func nextKnob(knob string) string {
@@ -227,7 +238,10 @@ type plugin struct {
 	contexts  map[string]*instance
 	state     lw.State
 	haveState bool
-	phase     float64
+	// gone is set once the deck has been painted as "not running", so the
+	// retries that follow do not paint it again.
+	gone  bool
+	phase float64
 	// icons holds scene pictures already read from disk, by path.
 	icons map[string]image.Image
 
@@ -297,14 +311,31 @@ func (p *plugin) onEvent(ev sd.Event) {
 		p.press(ev)
 	case "touchTap":
 		p.trackContext(ev)
-		if ev.Action == actLightColor {
-			// The push is taken by moving between lights, so the strip is how
-			// this dial switches the light between room, colour and white.
-			p.tapLightColor(ev)
-			break
-		}
-		p.press(ev)
+		p.touch(ev)
 	}
+}
+
+// touch handles a finger on the strip above a dial. Mostly it is the same as
+// pushing the dial, with two exceptions.
+//
+// Light Color's push is taken by moving between lights, so its strip is how it
+// switches the light between room, colour and white.
+//
+// Light Sweep, Palette and Color Mode change the whole room: every light off
+// or on, or a new colour mode, which also takes back each light's own colour.
+// The strip sits right above the dials and is easy to brush, so for those a
+// quick tap does nothing and only a held touch counts.
+func (p *plugin) touch(ev sd.Event) {
+	switch ev.Action {
+	case actLightColor:
+		p.tapLightColor(ev)
+		return
+	case actSweep, actPalette, actMode:
+		if !ev.Payload.Hold {
+			return
+		}
+	}
+	p.press(ev)
 }
 
 // padOption is one entry in the Property Inspector's light dropdown.
@@ -439,9 +470,6 @@ func (p *plugin) trackContext(ev sd.Event) {
 	inst := p.contexts[ev.Context]
 	if inst == nil {
 		inst = &instance{context: ev.Context, knob: s.Knob}
-		if ev.Action == actBrightness {
-			inst.pick = s.Light
-		}
 		p.contexts[ev.Context] = inst
 	}
 	// Keep the title bookkeeping: only action and settings come from the event.
@@ -581,15 +609,46 @@ func (p *plugin) press(ev sd.Event) {
 		}
 		p.mu.Lock()
 		inst.pick = nextBrightnessPick(st, inst.pick)
-		saved := settings{Light: inst.pick}
 		p.mu.Unlock()
-		p.sd.SetSettings(ev.Context, saved)
+		p.holdPick(ev.Context)
 		p.refreshOne(ev.Context)
 		return
 	default:
 		return
 	}
 	p.run(ev.Context, cmds...)
+}
+
+// holdPick keeps the main brightness dial on its one light for another
+// pickIdle, counted from now, after which it goes back to every light. Called
+// on each tap and turn, so the dial only lets go once it has been left alone.
+func (p *plugin) holdPick(context string) {
+	p.mu.Lock()
+	inst := p.contexts[context]
+	if inst == nil {
+		p.mu.Unlock()
+		return
+	}
+	inst.pickGen++
+	gen, picked := inst.pickGen, inst.pick != 0
+	p.mu.Unlock()
+	if picked {
+		time.AfterFunc(pickIdle, func() { p.releasePick(context, gen) })
+	}
+}
+
+// releasePick puts the main brightness dial back on every light, unless it has
+// been tapped or turned since gen.
+func (p *plugin) releasePick(context string, gen int) {
+	p.mu.Lock()
+	inst := p.contexts[context]
+	if inst == nil || inst.pickGen != gen || inst.pick == 0 {
+		p.mu.Unlock()
+		return
+	}
+	inst.pick = 0
+	p.mu.Unlock()
+	p.refreshOne(context)
 }
 
 // run sends commands in order, stopping at the first failure, and repaints
@@ -650,6 +709,7 @@ func (p *plugin) rotate(ev sd.Event) {
 		p.mu.Unlock()
 		if pad := brightnessPick(st, pick); pad != nil {
 			// On one light, the dial is that light's brightness.
+			p.holdPick(ev.Context)
 			if cmd, _ := lightLevelCmd(st, pad, ev.Payload.Ticks); cmd != "" {
 				p.run(ev.Context, cmd)
 			}
@@ -689,10 +749,13 @@ func (p *plugin) rotateMonitor(ev sd.Event, inst *instance) {
 // when no bound lamp has a front light; an empty cmd means nothing to do.
 //
 // Clockwise is warmer, as on the palette dial, brighter, or the next scene.
-// Brightness is the bar's own level, as on the Light Brightness dial, so it
-// moves alone and can sit above or below the rest of the room. Temperature
-// is the bar's own, in Warmness mode too, so the room's warmth stays put. Scenes play on the back light; Lightwave holds the list and
-// wraps it, with the room's own colours between the last scene and the first.
+// Brightness is the whole bar's level, as on the Light Brightness dial, so it
+// moves alone and can sit above or below the rest of the room. Front level is
+// the front light alone, the same value as the app's front level slider.
+// Temperature is the front light's own, in Warmness mode too, so the room's
+// warmness stays put. Scenes play on the back light; Lightwave holds the list
+// and wraps it, with the room's own colours between the last scene and the
+// first.
 func monitorCmd(st lw.State, knob string, ticks int) (cmd string, ok bool) {
 	pad := st.FrontPad()
 	if pad == nil {
@@ -703,11 +766,41 @@ func monitorCmd(st lw.State, knob string, ticks int) (cmd string, ok bool) {
 	}
 	switch {
 	case knob == knobScene:
-		return "BAR_SCENE " + strconv.Itoa(ticks), true
+		return "BAR_SCENE " + strconv.Itoa(sceneSteps(ticks)), true
 	case knob == knobBrightness:
 		return lightLevelCmd(st, pad, ticks)
+	case knob == knobFrontLevel:
+		return "FRONT_LEVEL " + strconv.Itoa(clampInt(frontLevel(st)+ticks*lightLevelStep, 1, 100)), true
 	}
 	return "FRONT_WARMTH " + strconv.Itoa(st.FrontWarmth-ticks*100), true
+}
+
+// sceneSteps is how many scenes one dial event moves. Turned slowly a dial
+// reports one or two detents at a time and moves that many scenes, so each
+// click is one scene. Spun fast it reports three or more at once, and those
+// count for more: a bar has around ninety scenes, which is a long walk at one
+// per click.
+func sceneSteps(ticks int) int {
+	n := ticks
+	if n < 0 {
+		n = -n
+	}
+	if n >= 3 {
+		n = min(20, n*(n-1))
+	}
+	if ticks < 0 {
+		return -n
+	}
+	return n
+}
+
+// frontLevel is how bright the front light is, 1-100. A Lightwave too old to
+// say is taken as full, which is where the light starts.
+func frontLevel(st lw.State) int {
+	if st.FrontLevel < 1 {
+		return 100
+	}
+	return min(100, st.FrontLevel)
 }
 
 // rotatePalette turns through palettes, or through temperatures in Warmness
@@ -773,6 +866,7 @@ func (p *plugin) rotateBrightness(ev sd.Event) {
 	st, err := p.client.Command("BRIGHTNESS " + sign + strconv.Itoa(delta))
 	if err != nil {
 		log.Printf("dial brightness: %v", err)
+		p.sd.ShowAlert(ev.Context)
 		return
 	}
 	p.applyState(st)
@@ -905,10 +999,64 @@ func (p *plugin) onLightwaveState(st lw.State) {
 	p.applyState(st)
 }
 
+// onLightwaveGone is called when the connection to Lightwave drops or cannot
+// be made. Every key and dial says so: left alone they would go on showing the
+// last brightness and palette as if a turn would still do something.
+func (p *plugin) onLightwaveGone() {
+	p.mu.Lock()
+	if p.gone {
+		p.mu.Unlock()
+		return
+	}
+	p.gone, p.haveState = true, false
+	ctxs := make([]*instance, 0, len(p.contexts))
+	for _, inst := range p.contexts {
+		ctxs = append(ctxs, inst)
+	}
+	p.mu.Unlock()
+	for _, inst := range ctxs {
+		p.renderGone(inst)
+	}
+}
+
+// renderGone paints one key or dial as "Lightwave is not running". Plugs and
+// vacuums are not Lightwave's, so they are left as they are.
+func (p *plugin) renderGone(inst *instance) {
+	switch inst.action {
+	case actTapo, actVacuum, actVacuumBar:
+		return
+	}
+	p.mu.Lock()
+	inst.offline = true
+	dial := inst.controller == encoder
+	p.mu.Unlock()
+	if dial {
+		fb := map[string]any{"title": "Lightwave", "value": "Not running"}
+		if inst.action == actSweep {
+			// The built-in layout has a gauge and no picture.
+			fb["indicator"] = 0
+		} else {
+			fb["strip"] = ""
+		}
+		p.sd.SetFeedback(inst.context, fb)
+		return
+	}
+	// A key goes back to its plain, unlit look under the words: a lit pad or
+	// a drawn palette would say the opposite.
+	switch inst.action {
+	case actPad, actAllOff, actDance, actGradient:
+		p.sd.SetState(inst.context, 0)
+	default:
+		p.sd.SetImage(inst.context, "")
+	}
+	p.sd.SetTitle(inst.context, "Lightwave\nnot running")
+}
+
 func (p *plugin) applyState(st lw.State) {
 	p.mu.Lock()
 	p.state = st
 	p.haveState = true
+	p.gone = false
 	ctxs := make([]*instance, 0, len(p.contexts))
 	for _, inst := range p.contexts {
 		ctxs = append(ctxs, inst)
@@ -951,14 +1099,7 @@ func (p *plugin) refreshOne(context string) {
 			p.applyState(fresh)
 			return
 		}
-		p.mu.Lock()
-		inst.offline = true
-		p.mu.Unlock()
-		if inst.controller == encoder {
-			p.sd.SetFeedback(context, map[string]any{"title": "Lightwave", "value": "Offline"})
-			return
-		}
-		p.sd.SetTitle(context, "Lightwave\noffline")
+		p.renderGone(inst)
 		return
 	}
 	p.render(inst, st)
@@ -1031,7 +1172,7 @@ func (p *plugin) render(inst *instance, st lw.State) {
 		}
 		p.sd.SetFeedback(inst.context, map[string]any{
 			"title":     "Lights",
-			"value":     strconv.Itoa(on) + "/" + strconv.Itoa(total),
+			"value":     strconv.Itoa(on) + " of " + strconv.Itoa(total) + " on",
 			"indicator": pct,
 		})
 	case actPalette:
@@ -1089,7 +1230,7 @@ func (p *plugin) renderPaletteDial(inst *instance, st lw.State) {
 	var err error
 	switch st.ColorMode() {
 	case lw.ModeWarmness:
-		fb["value"] = strconv.Itoa(st.Warmness) + "K · " + strconv.Itoa(warmthPct(st.Warmness)) + "% warm"
+		fb["value"] = kelvinText(st.Warmness)
 		strip, err = render.WarmStrip(st.Warmness)
 	case lw.ModeSolid:
 		fb["value"] = st.Palette
@@ -1119,9 +1260,13 @@ func (p *plugin) renderMonitor(inst *instance, st lw.State) {
 		p.sd.SetFeedback(inst.context, map[string]any{"title": "Monitor Bar", "value": "No light bar", "strip": ""})
 		return
 	}
-	name := "Monitor Bar"
-	if !pad.On {
-		name = "Bar off"
+	// The title names what a turn changes: the whole bar, or its front light
+	// alone. With the bar off it says so first, and still names the page.
+	title := func(lit, page string) string {
+		if pad.On {
+			return lit
+		}
+		return "Bar off · " + page
 	}
 	fb := map[string]any{}
 	var strip string
@@ -1129,7 +1274,7 @@ func (p *plugin) renderMonitor(inst *instance, st lw.State) {
 	layout := layoutDial
 	switch knob {
 	case knobScene:
-		fb["title"] = name + " · Scene"
+		fb["title"] = title("Monitor Bar · Scene", "Scene")
 		switch {
 		case st.BarScene != "":
 			fb["value"] = st.BarScene
@@ -1148,14 +1293,18 @@ func (p *plugin) renderMonitor(inst *instance, st lw.State) {
 		}
 	case knobBrightness:
 		level := lightLevel(st, pad)
-		fb["title"] = name + " · Brightness"
+		fb["title"] = title("Monitor Bar · Brightness", "Brightness")
 		fb["value"] = strconv.Itoa(level) + "%"
-		strip, err = render.LevelStrip(level)
+		strip, err = render.LevelStrip(level, pad.On)
+	case knobFrontLevel:
+		level := frontLevel(st)
+		fb["title"] = title("Front light · Level", "Front level")
+		fb["value"] = strconv.Itoa(level) + "%"
+		strip, err = render.FrontLevelStrip(level, st.FrontWarmth, pad.On)
 	default:
 		k := clampInt(st.FrontWarmth, render.MinFrontKelvin, render.MaxFrontKelvin)
-		warm := (render.MaxFrontKelvin - k) * 100 / (render.MaxFrontKelvin - render.MinFrontKelvin)
-		fb["title"] = name + " · Temperature"
-		fb["value"] = strconv.Itoa(k) + "K · " + strconv.Itoa(warm) + "% warm"
+		fb["title"] = title("Front light · Warmness", "Front warmness")
+		fb["value"] = kelvinText(k)
 		strip, err = render.FrontStrip(k)
 	}
 	if err != nil {
@@ -1279,12 +1428,6 @@ func (p *plugin) renderMode(inst *instance, st lw.State, dial bool) {
 		return
 	}
 	p.sd.SetImage(inst.context, img)
-}
-
-// warmthPct expresses a temperature as how warm it is across Lightwave's range:
-// 0% at the coolest white, 100% at the warmest.
-func warmthPct(k int) int {
-	return clampInt((render.MaxKelvin-k)*100/(render.MaxKelvin-render.MinKelvin), 0, 100)
 }
 
 // wrapTitle keeps long lamp names readable on a 72px key.

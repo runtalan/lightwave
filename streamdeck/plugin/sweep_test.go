@@ -73,6 +73,7 @@ func TestMonitorCmdPicksTheKnobsJob(t *testing.T) {
 	st := lw.State{
 		Warmness:    3000,
 		FrontWarmth: 4000,
+		FrontLevel:  80,
 		Brightness:  50,
 		Pads: []lw.Pad{
 			{Number: 1, Bound: true, On: true, Trim: 100, Level: 50},
@@ -92,7 +93,14 @@ func TestMonitorCmdPicksTheKnobsJob(t *testing.T) {
 		{knobBrightness, false, 3, "LEVEL 9 86"},        // on from where it is, not from the slider
 		{knobBrightness, true, -50, "LEVEL 9 1"},        // never 0: that would be off
 		{knobBrightness, false, 0, ""},
-		{knobScene, false, 3, "BAR_SCENE 3"},
+		{knobFrontLevel, false, 5, "FRONT_LEVEL 90"}, // the front light alone, from where it is
+		{knobFrontLevel, false, 50, "FRONT_LEVEL 100"},
+		{knobFrontLevel, true, -50, "FRONT_LEVEL 1"}, // never 0: that would be off
+		{knobScene, false, 1, "BAR_SCENE 1"},         // one click, one scene
+		{knobScene, false, 2, "BAR_SCENE 2"},
+		{knobScene, false, 3, "BAR_SCENE 6"}, // a fast spin covers more ground
+		{knobScene, false, -4, "BAR_SCENE -12"},
+		{knobScene, false, 9, "BAR_SCENE 20"}, // but never a leap through the whole list
 		{knobScene, true, -1, "BAR_SCENE -1"}, // scenes play in Warmness mode too
 	} {
 		st.WarmMode = c.warm
@@ -100,6 +108,11 @@ func TestMonitorCmdPicksTheKnobsJob(t *testing.T) {
 		if !ok || got != c.want {
 			t.Fatalf("knob=%q warm=%v ticks=%d: %q ok=%v, want %q", c.knob, c.warm, c.ticks, got, ok, c.want)
 		}
+	}
+	// A Lightwave too old to report the front level: count down from full.
+	st.FrontLevel = 0
+	if got, _ := monitorCmd(st, knobFrontLevel, -1); got != "FRONT_LEVEL 98" {
+		t.Fatalf("front level from an unknown start = %q, want FRONT_LEVEL 98", got)
 	}
 	st.Pads[1].Front = false
 	if _, ok := monitorCmd(st, knobTemperature, 1); ok {
@@ -113,7 +126,7 @@ func TestMonitorPushWalksEveryPage(t *testing.T) {
 		k = nextKnob(k)
 		seen = append(seen, k)
 	}
-	if strings.Join(seen, ",") != "brightness,scene," {
+	if strings.Join(seen, ",") != "frontlevel,brightness,scene," {
 		t.Fatalf("pages = %q", seen)
 	}
 	if nextKnob("bogus") != knobTemperature {

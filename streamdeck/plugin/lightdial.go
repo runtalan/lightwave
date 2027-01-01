@@ -293,13 +293,14 @@ func (p *plugin) renderPadLevel(inst *instance, st lw.State, pad *lw.Pad) {
 			place = i + 1
 		}
 	}
-	title := lightName(pad) + " · " + strconv.Itoa(place) + "/" + strconv.Itoa(len(pads))
+	// "3 of 4", not "3/4": a fraction beside a percentage reads as a level.
+	title := lightName(pad) + " · " + strconv.Itoa(place) + " of " + strconv.Itoa(len(pads))
 	level := lightLevel(st, pad)
 	fb := map[string]any{
 		"title": title,
 		"value": strconv.Itoa(level) + "%",
 	}
-	if strip, err := render.LevelStrip(level); err == nil {
+	if strip, err := render.LevelStrip(level, true); err == nil {
 		fb["strip"] = strip
 	} else {
 		log.Printf("light strip render: %v", err)
@@ -320,6 +321,14 @@ func allLevels(st lw.State) (lo, hi int) {
 		lo, hi = min(lo, level), max(hi, level)
 	}
 	return lo, hi
+}
+
+// kelvinText is how a white is written on a touch strip: the temperature
+// alone. A "% warm" beside it meant a different thing on each dial, because the
+// room's whites and a front light's cover different ranges, and the ramp under
+// the text already shows where in the range it sits.
+func kelvinText(k int) string {
+	return strconv.Itoa(k) + "K"
 }
 
 // brightnessPick is the light the main brightness dial is on: pick while that
@@ -361,8 +370,9 @@ func (p *plugin) renderBrightnessDial(inst *instance, st lw.State) {
 }
 
 // renderAllLevels fills the main brightness dial's touch strip: how many lights
-// are on, how bright they are (a range when they differ), and a bar to match
-// the brightest.
+// are on, how bright they are (a range when they differ), and a row for each
+// of them, so every light at once never looks like one light's single bar.
+// With nothing on it is the slider's level, drawn faint.
 func (p *plugin) renderAllLevels(inst *instance, st lw.State) {
 	on, _ := st.CountOn()
 	title := "All Lights · " + strconv.Itoa(on) + " on"
@@ -375,7 +385,15 @@ func (p *plugin) renderAllLevels(inst *instance, st lw.State) {
 		value = strconv.Itoa(lo) + "–" + strconv.Itoa(hi) + "%"
 	}
 	fb := map[string]any{"title": title, "value": value}
-	if strip, err := render.LevelStrip(hi); err == nil {
+	var levels []int
+	for _, pad := range litPads(st) {
+		levels = append(levels, lightLevel(st, pad))
+	}
+	strip, err := render.LevelsStrip(levels)
+	if len(levels) == 0 {
+		strip, err = render.LevelStrip(hi, false)
+	}
+	if err == nil {
 		fb["strip"] = strip
 	} else {
 		log.Printf("brightness strip render: %v", err)
@@ -385,7 +403,9 @@ func (p *plugin) renderAllLevels(inst *instance, st lw.State) {
 
 // renderLightColor fills the colour dial's touch strip with the light it is
 // on and what colour it shows: its palette's swatches, its white, or the room's
-// colours while it follows the room.
+// colours while it follows the room. The word after the light's name is where
+// its colour comes from, under the names the room's modes use: Room, or a
+// Palette or Warmness of its own.
 func (p *plugin) renderLightColor(inst *instance, st lw.State) {
 	p.mu.Lock()
 	cur := p.light
@@ -407,17 +427,17 @@ func (p *plugin) renderLightColor(inst *instance, st lw.State) {
 	var err error
 	switch {
 	case pad.Color == lw.LampWarm:
-		word = "Warm"
-		value = strconv.Itoa(pad.Kelvin) + "K · " + strconv.Itoa(warmthPct(pad.Kelvin)) + "% warm"
+		word = "Warmness"
+		value = kelvinText(pad.Kelvin)
 		strip, err = render.WarmStrip(pad.Kelvin)
 	case pad.Color == lw.LampPalette:
-		word = "Color"
+		word = "Palette"
 		value = pad.Palette
 		sw := swatches(st.PaletteSwatches[pad.Palette])
 		strip, err = render.PaletteStrip(sw, lead(sw))
 	case st.WarmMode:
 		word = "Room"
-		value = strconv.Itoa(st.Warmness) + "K · " + strconv.Itoa(warmthPct(st.Warmness)) + "% warm"
+		value = kelvinText(st.Warmness)
 		strip, err = render.WarmStrip(st.Warmness)
 	default:
 		word = "Room"

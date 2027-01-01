@@ -47,7 +47,7 @@
     'GetState', 'GetSlots', 'GetActivePool', 'GetPaletteIndex', 'Dancing',
     'ToggleSlot', 'ToggleAll', 'AllOn', 'AllOff',
     'SetBrightness', 'CycleColor', 'SetPalette', 'ToggleDance', 'ToggleGradient',
-    'ToggleWarmMode', 'SetWarmness', 'SetFrontWarmth', 'SetFrontLevel',
+    'ToggleWarmMode', 'SetColorMode', 'SetWarmness', 'SetFrontWarmth', 'SetFrontLevel',
   ]
 
   // Everything else resolves locally without touching the network. A phone has
